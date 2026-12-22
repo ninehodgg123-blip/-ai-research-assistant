@@ -1,0 +1,105 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { statSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { request as raw } from 'node:http';
+import { call, finish, ok, root, stop, stub } from './setup.js';
+
+after(stop);
+const S = (n) => `/api/projects/1/stages/${n}`;
+const research = async (n, level) => { await ok('PUT', S(n), { settings: { level } }); const plan = await ok('POST', `${S(n)}/plan`); const { id } = await ok('POST', `${S(n)}/run`, { queries: plan.queries }); return finish(id); };
+
+test('requests: foreign host and missing header are refused', async () => {
+  assert.equal((await call('POST', '/api/projects', { name: 'x' }, {})).status, 403);
+  const u = new URL(root);
+  const code = await new Promise((r) => raw({ host: '127.0.0.1', port: u.port, path: '/api/settings', headers: { host: 'evil.test' } }, (x) => { x.resume(); r(x.statusCode); }).end());
+  assert.equal(code, 403);
+  assert.equal((await call('GET', '/..%2fserver%2fconfig.js')).status, 404);
+});
+test('without keys the state is reported honestly', async () => {
+  const s = await ok('GET', '/api/settings'); assert.equal(s.ai.ready, false);
+  await ok('POST', '/api/projects', { name: 'ทดสอบ', brief: { question: 'Solo Economy?', budget: '5000' }, lang: 'th' });
+  const r = await call('POST', `${S(1)}/plan`); assert.equal(r.status, 409); assert.equal(r.json.error.code, 'no_key'); assert.equal(stub.calls.gemini, 0);
+});
+test('keys are stored on the server and never returned', async () => {
+  for (const k of ['gemini', 'tavily']) await ok('PUT', `/api/keys/${k}`, { value: `SECRET-${k}-123` });
+  const s = await call('GET', '/api/settings'); assert.ok(s.json.ai.ready); assert.ok(!s.text.includes('SECRET'));
+  const f = join(process.env.DATA_DIR, 'secrets.json'); assert.equal(statSync(f).mode & 0o777, 0o600);
+  assert.ok(!readFileSync(join(process.env.DATA_DIR, 'app.db')).includes('SECRET'));
+});
+test('research: search, read level, grades, citation checks, year filter', async () => {
+  await ok('PUT', S(1), { settings: { from: 2020 } });
+  const r = await research(1, 'standard'); assert.equal(r.status, 'done', JSON.stringify(r.error));
+  const b = await ok('GET', S(1)); const f = b.result.topics[0].findings;
+  assert.deepEqual(f.map((x) => x.kind), ['fact', 'unverified', 'unverified', 'fact', 'hypothesis']);
+  assert.ok(f[3].flags.includes('number_check')); assert.ok(!b.result.summary.includes('S999')); assert.ok(!JSON.stringify(b.result.tables).includes('S999'));
+  assert.ok(!b.sources.some((s) => s.title.includes('old')), 'out-of-range year must be dropped');
+  assert.ok(b.sources.some((s) => s.excluded === 'irrelevant'));
+  const paper = b.sources.find((s) => s.doi); assert.equal(paper.doi_status, 'verified'); assert.equal(paper.read_level, 'abstract'); assert.equal(paper.abstract, 'We tested packs');
+  const page = b.sources.find((s) => s.type === 'government'); assert.equal(page.read_level, 'full'); assert.ok(page.assessment.grade);
+  assert.equal(b.history.length, 4); assert.equal(stub.tavilyBodies[0].start_date, '2020-01-01'); assert.equal(stub.tavilyBodies[0].country, 'thailand');
+});
+test('levels do different work', async () => {
+  const before = { ...stub.calls }; await research(9, 'quick'); const quick = stub.calls.gemini - before.gemini;
+  const mid = { ...stub.calls }; const r = await research(9, 'academic'); assert.equal(r.status, 'done', JSON.stringify(r.error));
+  assert.ok(stub.calls.gemini - mid.gemini > quick); assert.ok(r.log.some((x) => x.code === 'full_text' && x.ok === 1));
+  const b = await ok('GET', S(9)); assert.deepEqual(b.result.second_check, { supported: 1, partial: 0, unsupported: 1, unchecked: 0 });
+  assert.equal(b.result.topics[0].findings[3].kind, 'unverified'); assert.ok(['full', 'partial'].includes(b.sources.find((s) => s.doi).read_level));
+});
+test('advisor disagrees, the decision keeps reason and stance', async () => {
+  const a = await ok('POST', `${S(1)}/assess`, { proposal: 'กลุ่ม A' }); assert.equal(a.result.stance, 'disagree'); assert.deepEqual(a.result.supporting[0].sources, [1]);
+  assert.equal((await call('POST', `${S(1)}/decisions`, { choice: 'A', reason: '' })).status, 400);
+  await ok('POST', `${S(1)}/decisions`, { choice: 'กลุ่ม A', reason: 'เข้าถึงง่าย', assessment_id: a.id });
+  const d = (await ok('GET', '/api/projects/1')).decisions[0]; assert.equal(d.ai_stance, 'disagree'); assert.equal(d.reason, 'เข้าถึงง่าย');
+});
+test('only confirmed conclusions reach later stages; changes flag them', async () => {
+  await ok('POST', `${S(2)}/plan`); assert.ok(stub.prompts.at(-1).prompt.includes('(none confirmed yet)'));
+  await ok('POST', `${S(1)}/confirm`, { conclusion: 'CONCLUSION-ONE', next_scope: 'SCOPE-ONE', reason: 'r' });
+  await ok('POST', `${S(2)}/plan`); const p = stub.prompts.at(-1).prompt; assert.ok(p.includes('CONCLUSION-ONE') && p.includes('SCOPE-ONE') && p.includes('Solo Economy?'));
+  await ok('POST', `${S(2)}/confirm`, { conclusion: 'TWO', reason: 'r' });
+  const r = await ok('POST', `${S(1)}/confirm`, { conclusion: 'CHANGED', reason: 'new data' }); assert.deepEqual(r.flagged.map((x) => x.n), [2, 9]);
+  let b = await ok('GET', S(2)); assert.equal(b.status, 'needs_review'); assert.ok(b.review[0].before.includes('CONCLUSION-ONE'));
+  assert.equal((await ok('POST', `${S(2)}/impact`)).topics[0].action, 'redo');
+  const again = await ok('POST', `${S(2)}/confirm`, { conclusion: 'TWO' }); assert.equal(again.flagged.length, 0);
+  b = await ok('GET', S(2)); assert.equal(b.status, 'confirmed'); assert.equal(b.review.length, 0);
+  assert.ok((await ok('PUT', '/api/projects/1', { brief: { budget: '9000' } })).flagged.length >= 3);
+});
+test('chat knows the project and drops invented citations', async () => {
+  const r = await ok('POST', `${S(2)}/chat`, { text: 'สวัสดี' }); assert.equal(r.reply.trim(), 'echo สวัสดี [S1]');
+  assert.ok(stub.prompts.at(-1).system.includes('CHANGED')); assert.equal((await ok('GET', S(2))).messages.length, 2);
+});
+test('evaluation and exports', async () => {
+  const e = await ok('POST', '/api/projects/1/evaluate'); assert.deepEqual(e.items.map((i) => [i.field, i.verdict]), [['question', 'partial'], ['budget', 'cannot_tell']]);
+  const md = (await call('GET', '/api/projects/1/export/report.md')).text; assert.ok(md.includes('CHANGED') && md.includes('เข้าถึงง่าย') && md.includes('Doe, J. M. (2023)') && !md.includes('undefined'));
+  const html = (await call('GET', '/api/projects/1/export/report.html')).text; assert.ok(html.includes('<table>') && !html.includes('undefined'));
+  assert.ok((await call('GET', '/api/projects/1/export/slides.md')).text.startsWith('---\nmarp: true'));
+});
+test('nothing found: says so, invents nothing', async () => {
+  stub.mode = 'nothing'; const r = await research(3, 'quick'); stub.mode = 'ok'; assert.equal(r.status, 'done');
+  const b = await ok('GET', S(3)); assert.equal(b.result.insufficient, true); assert.equal(b.result.topics, undefined);
+});
+test('Tavily limit stops Tavily only and the result says it is incomplete', async () => {
+  const before = stub.calls.tavily; stub.mode = 'tavily-limit'; const r = await research(4, 'quick'); stub.mode = 'ok';
+  assert.equal(stub.calls.tavily - before, 1); assert.equal(r.status, 'done'); assert.equal((await ok('GET', S(4))).result.coverage.stopped[0].provider, 'tavily');
+  assert.equal((await ok('GET', '/api/settings')).usage.find((u) => u.provider === 'tavily').remaining, 0);
+});
+test('AI quota: stops, keeps sources, resumes later', async () => {
+  const plan = await ok('POST', `${S(5)}/plan`); await ok('PUT', S(5), { settings: { level: 'quick' } }); stub.mode = 'gemini-daily';
+  const { id } = await ok('POST', `${S(5)}/run`, { queries: plan.queries }); let r = await finish(id); assert.equal(r.status, 'failed'); assert.equal(r.error.code, 'quota');
+  const n = stub.calls.gemini; assert.equal((await call('POST', `${S(5)}/chat`, { text: 'x' })).status, 429); assert.equal(stub.calls.gemini, n, 'no call may leave after the quota is gone');
+  stub.mode = 'ok'; await ok('PUT', '/api/keys/gemini', { value: 'k2' }); const oa = stub.calls.openalex;
+  await ok('POST', `/api/runs/${id}/resume`); r = await finish(id); assert.equal(r.status, 'done'); assert.equal(stub.calls.openalex, oa);
+});
+test('own limit is enforced before any call; Free Mode caps Tavily and blocks paid AI', async () => {
+  let s = await ok('PUT', '/api/settings', { limits: { gemini: 0, tavily: 5000 } }); assert.equal(s.usage.find((u) => u.provider === 'tavily').limit, 1000);
+  const n = stub.calls.gemini; assert.equal((await call('POST', `${S(5)}/chat`, { text: 'x' })).status, 429); assert.equal(stub.calls.gemini, n);
+  await ok('PUT', '/api/settings', { limits: { gemini: null } });
+  await ok('PUT', '/api/keys/openai_compatible', { value: 'k' });
+  s = await ok('PUT', '/api/settings', { ai_provider: 'openai_compatible', oc_base_url: 'https://api.example.com/v1', oc_model: 'm' }); assert.ok(s.ai.locked && !s.ai.ready);
+  assert.equal((await call('POST', `${S(5)}/chat`, { text: 'x' })).json.error.code, 'free_mode');
+  await ok('PUT', '/api/settings', { ai_provider: 'gemini' });
+});
+test('malformed AI output is an error, not a result', async () => {
+  stub.mode = 'bad-json'; const r = await call('POST', `${S(6)}/plan`); stub.mode = 'ok'; assert.equal(r.json.error.code, 'ai_format');
+});
+test('delete removes the project', async () => { await ok('DELETE', '/api/projects/1'); assert.equal((await call('GET', '/api/projects/1')).status, 404); });
