@@ -74,12 +74,12 @@ export function invertAbstract(idx) {
 export const openalex = {
   id: 'openalex',
   ready: () => true,
-  params(o) { const p = new URLSearchParams(o); if (getKey('openalex')) p.set('api_key', getKey('openalex')); return p; },
+  headers: () => (getKey('openalex') ? { authorization: `Bearer ${getKey('openalex')}` } : {}), // in a header, so the key never appears in a URL
   async search(q, { limit = 5, from, to, signal } = {}) {
     const f = ['is_retracted:false'];
     if (from || to) f.push(`publication_year:${from || 1900}-${to || new Date().getFullYear()}`);
-    const p = this.params({ search: q.replace(/[?*~"]/g, ' '), per_page: String(limit), filter: f.join(',') });
-    const r = await guarded('openalex', 1, `${URLS.openalex}/works?${p}`, { signal });
+    const p = new URLSearchParams({ search: q.replace(/[?*~"]/g, ' '), per_page: String(limit), filter: f.join(',') });
+    const r = await guarded('openalex', 1, `${URLS.openalex}/works?${p}`, { headers: this.headers(), signal });
     return (r.json?.results || []).map((w) => {
       const loc = w.primary_location || {}, b = w.biblio || {}, doi = cleanDoi(w.doi);
       return item({
@@ -93,10 +93,11 @@ export const openalex = {
     }).filter((x) => x.title);
   },
   async test() {
-    const r = await request(`${URLS.openalex}/works?${this.params({ per_page: '1', select: 'id', filter: 'publication_year:2024' })}`);
+    // With a key, /rate-limit both proves that the key is valid and costs nothing.
+    const r = await request(getKey('openalex') ? `${URLS.openalex}/rate-limit` : `${URLS.openalex}/works?per_page=1&select=id&filter=publication_year:2024`, { headers: this.headers() });
     if (!r.ok) fail(r.status === 401 || r.status === 403 ? 'bad_key' : 'http', `OpenAlex HTTP ${r.status}`, { provider: 'openalex' });
     unblock('openalex');
-    return { budget: r.headers.get('x-ratelimit-limit'), remaining: r.headers.get('x-ratelimit-remaining') };
+    return { with_key: !!getKey('openalex') };
   },
 };
 

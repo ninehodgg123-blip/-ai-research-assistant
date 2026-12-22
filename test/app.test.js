@@ -102,4 +102,20 @@ test('own limit is enforced before any call; Free Mode caps Tavily and blocks pa
 test('malformed AI output is an error, not a result', async () => {
   stub.mode = 'bad-json'; const r = await call('POST', `${S(6)}/plan`); stub.mode = 'ok'; assert.equal(r.json.error.code, 'ai_format');
 });
+test('connection test: real outcome per service, no key in any answer', async () => {
+  for (const k of ['gemini', 'tavily', 'openalex']) await ok('PUT', `/api/keys/${k}`, { value: `SECRET-${k}` });
+  let r = await call('POST', '/api/test'); assert.deepEqual(['gemini', 'tavily', 'openalex'].map((k) => r.json.checks[k].ok), [true, true, true]); assert.ok(!r.text.includes('SECRET'));
+  assert.ok(r.json.usage.find((u) => u.provider === 'tavily').used >= 40);
+  await ok('PUT', '/api/keys/openalex', { value: 'BAD' }); assert.equal((await ok('GET', '/api/settings')).checks.openalex, undefined, 'a new key clears the old status');
+  await ok('PUT', '/api/keys/gemini', { value: 'BAD' }); await ok('PUT', '/api/keys/tavily', { value: '' });
+  r = await call('POST', '/api/test'); assert.deepEqual(['gemini', 'tavily', 'openalex'].map((k) => r.json.checks[k].error.code), ['bad_key', 'no_key', 'bad_key']);
+});
+test('backup restores a whole project and refuses other files', async () => {
+  const file = (await call('GET', '/api/projects/1/export/backup.json')); assert.ok(!file.text.includes('SECRET'));
+  const { id } = await ok('POST', '/api/import', file.json); assert.notEqual(id, 1);
+  for (const n of [1, 9]) { const [a, b] = [await ok('GET', `/api/projects/1/stages/${n}`), await ok('GET', `/api/projects/${id}/stages/${n}`)]; for (const k of ['conclusion', 'status', 'messages', 'assessments']) assert.deepEqual(b[k].length ?? b[k], a[k].length ?? a[k]); assert.deepEqual(b.result.topics, a.result.topics); assert.deepEqual(b.sources.map((s) => [s.num, s.assessment]), a.sources.map((s) => [s.num, s.assessment])); }
+  const before = (await ok('GET', '/api/projects')).length;
+  for (const bad of [{}, { ...file.json, stages: [] }, { ...file.json, run_sources: [{ run_id: 9999, source_id: 1 }] }, { ...file.json, runs: [{ ...file.json.runs[0], log: '{' }] }]) assert.equal((await call('POST', '/api/import', bad)).json.error.code, 'bad_backup');
+  assert.equal((await ok('GET', '/api/projects')).length, before);
+});
 test('delete removes the project', async () => { await ok('DELETE', '/api/projects/1'); assert.equal((await call('GET', '/api/projects/1')).status, 404); });

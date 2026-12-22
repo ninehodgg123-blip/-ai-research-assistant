@@ -5,6 +5,7 @@ export const PAGE = 'TEST DATA. Survey of 400 people living alone in Bangkok. Th
 export const stub = { mode: 'ok', calls: { gemini: 0, tavily: 0, openalex: 0, crossref: 0 }, prompts: [], tavilyBodies: [] };
 
 function ai(prompt, system) {
+  if (prompt.startsWith('Connection test')) return { ok: true };
   const ids = [...prompt.matchAll(/<source [^>]*id="(S\d+)"/g)].map((m) => m[1]);
   if (prompt.startsWith('Plan the evidence')) return { goal: 'TEST goal', questions: ['q1'], queries: [{ q: 'คนอยู่คนเดียว ตลาด', channel: 'web', lang: 'th', target: 'government', why: 'w' }, { q: 'solo living market', channel: 'web', lang: 'en', target: 'news', why: 'w' }, { q: 'single person household packaging', channel: 'academic', lang: 'en', why: 'w' }], scope_warning: '' };
   if (prompt.startsWith('Decide whether more')) return { enough: false, missing: ['size'], queries: [{ q: `follow up ${stub.calls.gemini}`, channel: 'academic', lang: 'en' }] };
@@ -40,6 +41,10 @@ export const server = createServer(async (req, res) => {
     if (stub.delay) await new Promise((r) => setTimeout(r, stub.delay));
     return send(200, { candidates: [{ content: { parts: [{ text: JSON.stringify(ai(prompt, system)) }] }, finishReason: 'STOP' }] });
   }
+  const auth = req.headers.authorization || '';
+  if (u.pathname === '/v1beta/models') return req.headers['x-goog-api-key'] === 'BAD' ? send(400, { error: { message: 'API key not valid', status: 'INVALID_ARGUMENT' } }) : send(200, { models: [{ name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] }] });
+  if (u.pathname === '/usage') return auth.includes('BAD') ? send(401, {}) : send(200, { key: { usage: 40 }, account: { current_plan: 'Researcher', plan_usage: 40, plan_limit: 1000, paygo_limit: null } });
+  if (u.pathname === '/rate-limit') return !auth || auth.includes('BAD') ? send(401, {}) : send(200, {});
   if (u.pathname === '/search') {
     stub.calls.tavily++; const q = JSON.parse(b); stub.tavilyBodies.push(q);
     if (stub.mode === 'tavily-limit') return send(432, {});

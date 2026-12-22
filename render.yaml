@@ -1,0 +1,23 @@
+# Render Blueprint (free plan). Secret values are typed in the Render Dashboard, never in this file.
+services:
+  - type: web
+    name: research-assistant
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: node --version
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: EPHEMERAL_DATA
+        value: "1"
+      - key: APP_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: OPENALEX_API_KEY
+        sync: false

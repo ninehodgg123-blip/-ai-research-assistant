@@ -1,3 +1,10 @@
-data/
+# secrets and personal data: never commit
 .env
+.env.*
+!.env.example
+data/
+*.backup.json
+backup*.json
+project-*-backup.json
+
 node_modules/

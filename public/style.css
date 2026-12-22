@@ -156,3 +156,6 @@ dl{display:grid;gap:.7rem;margin:0}dt{font-weight:600;font-size:.92rem}dd{margin
   .card{padding:1rem}
 }
 @media (prefers-reduced-motion:reduce){.spin{animation-duration:3s}}
+
+.hide{position:absolute;opacity:0;width:1px;height:1px}
+.btn:has(.hide:focus-visible){outline:3px solid #8d93e0;outline-offset:2px}

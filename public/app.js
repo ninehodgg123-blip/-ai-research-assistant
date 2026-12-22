@@ -9,10 +9,10 @@ const date = (d) => (d ? new Date(d).toLocaleDateString(getLang() === 'en' ? 'en
 const L = (o) => o[getLang()];
 const BRIEF = ['question', 'objective', 'industry', 'geography', 'consumers', 'materials', 'budget', 'instructor', 'deliverable', 'extra'];
 const SCOPE = ['topic', 'consumers', 'area', 'sources', 'years', 'focus', 'hypothesis'];
-const KEY_LINK = { gemini: 'https://aistudio.google.com/apikey', tavily: 'https://app.tavily.com', openalex: 'https://openalex.org/settings/api', semanticscholar: 'https://www.semanticscholar.org/product/api' };
+const KEY_LINK = { gemini: 'https://aistudio.google.com/apikey', tavily: 'https://app.tavily.com', openalex: 'https://openalex.org/settings/api-key', semanticscholar: 'https://www.semanticscholar.org/product/api' };
 const NAMES = { gemini: 'Gemini', tavily: 'Tavily', openalex: 'OpenAlex', crossref: 'Crossref', semanticscholar: 'Semantic Scholar', openai_compatible: 'OpenAI-compatible' };
 
-let meta, settings, project, stage, sources = [], view = {}, busy = null, poll = null, tests = {}, models = [];
+let meta, settings, project, stage, sources = [], view = {}, busy = null, poll = null, models = [];
 let draft = {}; // text typed but not saved yet, keyed by page + field, so a re-render never loses it
 const val = (k, saved = '') => draft[`${location.hash}|${k}`] ?? saved ?? '';
 const setDraft = (k, v) => { draft[`${location.hash}|${k}`] = v; };
@@ -55,9 +55,10 @@ function render() {
 
 // ---------- pages ----------
 let projects = [];
-const home = () => `<div class="stack"><div class="row between"><h1>${t('projects')}</h1><a class="btn primary" href="#/new">${t('new_project')}</a></div>${setupNote()}
+const home = () => `<div class="stack"><div class="row between"><h1>${t('projects')}</h1><div class="row"><label class="btn">${t('restore')}<input type="file" id="restore" accept=".json,application/json" class="hide"></label><a class="btn primary" href="#/new">${t('new_project')}</a></div></div>${ephNote()}${setupNote()}
 ${projects.length ? `<div class="projects">${projects.map((p) => `<a class="card proj" href="#/p/${p.id}/${nextPage(p.stages)}"><h2>${esc(p.name)}</h2><p class="soft">${esc((p.question || '').slice(0, 140))}</p><div class="prog" aria-hidden="true">${p.stages.map((s) => `<i class="${s.status}"></i>`).join('')}</div><p class="sm soft">${t('confirmed_of', { n: p.stages.filter((s) => s.status === 'confirmed').length })} · ${t('sources_n', { n: p.sources })} · ${t('updated')} ${date(p.updated_at)}</p></a>`).join('')}</div>` : `<div class="card stack"><h2>${t('no_projects')}</h2><p>${t('no_projects_t')}</p></div>`}</div>`;
 const nextPage = (st) => { const s = st.find((x) => x.status !== 'confirmed'); return s ? `stage/${s.n}` : 'evaluation'; };
+const ephNote = () => (settings.ephemeral ? `<p class="note warn">${t('eph')}</p>` : '');
 function setupNote() {
   const miss = [];
   if (!settings.ai.ready) miss.push(settings.ai.locked ? 'AI (Free Mode)' : NAMES[settings.ai.provider]);
@@ -183,18 +184,24 @@ function evaluationPage() {
   <section class="card stack"><h2>${t('ev_checks')}</h2><p>${t('ev_conf', { n: e.checks.confirmed })}${e.checks.needs_review.length ? `<br>${t('ev_rev', { l: nm(e.checks.needs_review) })}` : ''}${e.checks.without_research.length ? `<br>${t('ev_nores', { l: nm(e.checks.without_research) })}` : ''}</p><div class="row">${Object.entries(e.checks.findings).map(([k, v]) => `<span class="tag ${k}">${t(`k_${k}`)} ${v}</span>`).join('')}</div><div class="row">${Object.entries(e.checks.grades).map(([k, v]) => `<span class="row" style="gap:.3rem">${badge(k)} ${v}</span>`).join('')}</div></section>` : ''}`;
 }
 let refs = [];
-const exportPage = () => `<div><h1>${t('export')}</h1><p class="soft">${t('ex_t')}</p></div><div class="row"><a class="btn primary" target="_blank" rel="noopener" href="/api/projects/${project.id}/export/report.html">${t('ex_html')}</a><a class="btn" href="/api/projects/${project.id}/export/report.md">${t('ex_md')}</a><a class="btn" href="/api/projects/${project.id}/export/slides.md">${t('ex_sl')}</a></div>
+const exportPage = () => `<div><h1>${t('export')}</h1><p class="soft">${t('ex_t')}</p></div><div class="row"><a class="btn primary" target="_blank" rel="noopener" href="/api/projects/${project.id}/export/report.html">${t('ex_html')}</a><a class="btn" href="/api/projects/${project.id}/export/report.md">${t('ex_md')}</a><a class="btn" href="/api/projects/${project.id}/export/slides.md">${t('ex_sl')}</a><a class="btn" href="/api/projects/${project.id}/export/backup.json">${t('backup')}</a></div>${ephNote()}
 <section class="card refs"><div class="sec-head"><h2>${t('ex_ref')}</h2>${refs.length ? btn('copy-refs', t('copy'), { cls: 'small' }) : ''}</div><p class="sm soft">${t('ex_ref_t')}</p><div id="refs" style="margin-top:.8rem">${refs.map((r) => `<p>${r.html}</p>`).join('') || t('ref_empty')}</div></section>`;
 
+const checkText = (c) => (c.ok ? [t('ck_ok'), c.model && t('ck_model', { m: c.model }), c.limit != null && t('ck_credits', { u: c.used, l: c.limit }), c.paygo && t('ck_paygo')].filter(Boolean).join(' · ') : errText(c.error));
+function statusBox() {
+  const row = (n) => { const c = settings.checks[n], key = settings.keys[n].set, [cls, label] = !key && n !== 'openalex' ? ['hypothesis', t('key_none')] : !c ? ['', t('ck_none')] : !c.ok ? ['unverified', t('ck_bad')] : !key ? ['hypothesis', t('ck_nokey')] : ['fact', t('ck_ok')];
+    return `<tr><td><b>${NAMES[n]}</b></td><td><span class="tag ${cls}">${label}</span></td><td>${c && (key || c.ok) ? `${esc(checkText(c))}<span class="hint">${t('ck_at')} ${new Date(c.at).toLocaleString(getLang() === 'en' ? 'en-GB' : 'th-TH', { dateStyle: 'medium', timeStyle: 'short' })}</span>` : ''}</td></tr>`; };
+  return `<section class="card stack"><div><h2>${t('check')}</h2><p class="soft">${t('check_t')}</p></div><div class="scroll"><table id="status"><tbody>${['gemini', 'tavily', 'openalex'].map(row).join('')}</tbody></table></div><div>${btn('test-all', t('check_b'), { cls: 'primary' })}</div></section>`;
+}
 function settingsPage() {
   const s = settings, conn = (name, optional) => {
-    const k = s.keys[name], te = tests[name], needs = name !== 'crossref';
+    const k = s.keys[name], te = s.checks[name], needs = name !== 'crossref';
     return `<div class="log-item"><div class="row between"><h3>${NAMES[name]}</h3><span class="tag ${k?.set ? 'fact' : optional ? '' : 'hypothesis'}">${k?.set ? t(k.from === 'env' ? 'key_env' : 'key_set') : t(optional ? 'key_opt' : 'key_none')}</span></div><p class="soft sm">${t(`d_${name}`)} ${KEY_LINK[name] ? `<a href="${KEY_LINK[name]}" target="_blank" rel="noopener">${t('get_key')}</a>` : ''}</p>
-    <form class="row" data-submit="key" data-name="${name}">${needs && k?.from !== 'env' ? `<div style="flex:1;min-width:14rem"><input type="password" name="key" autocomplete="off" aria-label="${t('paste')} ${NAMES[name]}" placeholder="${t('paste')}"></div><button class="btn">${t('save')}</button>` : ''}${name !== 'semanticscholar' ? btn('test', t('test'), { attrs: `data-name="${name}"`, dis: !optional && !k?.set }) : ''}${k?.from === 'app' ? btn('rmkey', t('rm_key'), { cls: 'danger', attrs: `data-name="${name}"` }) : ''}</form>${te ? `<p class="sm note ${te.ok ? 'good' : 'bad'}">${esc(te.msg)}</p>` : ''}</div>`;
+    <form class="row" data-submit="key" data-name="${name}">${needs && k?.from !== 'env' ? `<div style="flex:1;min-width:14rem"><input type="password" name="key" autocomplete="off" aria-label="${t('paste')} ${NAMES[name]}" placeholder="${t('paste')}"></div><button class="btn">${t('save')}</button>` : ''}${name !== 'semanticscholar' ? btn('test', t('test'), { attrs: `data-name="${name}"`, dis: !optional && !k?.set }) : ''}${k?.from === 'app' ? btn('rmkey', t('rm_key'), { cls: 'danger', attrs: `data-name="${name}"` }) : ''}</form>${te ? `<p class="sm note ${te.ok ? 'good' : 'bad'}">${esc(checkText(te))}</p>` : ''}</div>`;
   };
   const oc = s.ai_provider === 'openai_compatible', opts = [...new Set([s.gemini_model, ...models])];
   return `<div class="stack"><div><h1>${t('settings')}</h1><p class="soft">${t('set_t')}</p></div>
-  <section class="card"><h2>${t('conn')}</h2>${conn('gemini')}${conn('tavily')}${conn('openalex', true)}${conn('crossref', true)}${conn('semanticscholar', true)}<label class="row" style="font-weight:400"><input type="checkbox" data-set="use_semanticscholar" ${s.use_semanticscholar ? 'checked' : ''}>${t('use_s2')}</label></section>
+  ${statusBox()}<section class="card"><h2>${t('conn')}</h2>${conn('gemini')}${conn('tavily')}${conn('openalex', true)}${conn('crossref', true)}${conn('semanticscholar', true)}<label class="row" style="font-weight:400"><input type="checkbox" data-set="use_semanticscholar" ${s.use_semanticscholar ? 'checked' : ''}>${t('use_s2')}</label></section>
   <section class="card stack"><h2>${t('ai_model')}</h2><label class="row"><input type="checkbox" data-set="free_mode" ${s.free_mode ? 'checked' : ''}><span>${t('free')} <span class="hint">${t('free_t')}</span></span></label>
   <div class="grid"><label class="field"><span>${t('ai_prov')}</span><select data-set="ai_provider"><option value="gemini" ${oc ? '' : 'selected'}>${t('p_gemini')}</option><option value="openai_compatible" ${oc ? 'selected' : ''}>${t('p_oc')}</option></select></label>
   ${oc ? '' : `<label class="field"><span>${t('ai_model')}</span><select data-set="gemini_model">${opts.map((m) => `<option ${m === s.gemini_model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>`}</div>
@@ -255,8 +262,9 @@ const actions = {
   draft() { setDraft('c.text', stage.result.conclusion_draft); if (!val('c.next', stage.next_scope)) setDraft('c.next', stage.result.next_scope); render(); },
   evaluate: () => work('evaluate', async () => { await api('POST', `/projects/${view.project}/evaluate`); await reload(); }),
   'copy-refs': async () => { try { await navigator.clipboard.writeText($('#refs').innerText); toast(t('copied')); } catch { toast('Ctrl+C'); } },
-  test: (el) => work('test', async () => { const n = el.dataset.name; try { const r = await api('POST', `/test/${n}`); if (r.models) models = r.models; tests[n] = { ok: true, msg: t('test_ok') + (r.plan ? ` · ${r.plan}` : '') + (r.paygo ? ` · Pay-as-you-go: ON` : '') + (r.models ? ` · ${r.models.length} models` : '') }; } catch (e) { tests[n] = { ok: false, msg: errText(e) }; } settings = await api('GET', '/settings'); }),
-  rmkey: (el) => work('rmkey', async () => { settings = await api('PUT', `/keys/${el.dataset.name}`, { value: '' }); delete tests[el.dataset.name]; }),
+  test: (el) => work('test', async () => { const r = await api('POST', `/test/${el.dataset.name}`); if (r.models) models = r.models; settings = await api('GET', '/settings'); }),
+  'test-all': () => work('test-all', async () => { settings = await api('POST', '/test'); models = settings.checks.gemini?.models || models; }),
+  rmkey: (el) => work('rmkey', async () => { settings = await api('PUT', `/keys/${el.dataset.name}`, { value: '' }); }),
 };
 const submits = {
   create: () => work('create', async () => { const r = await api('POST', '/projects', briefBody({ name: '', brief: {}, lang: getLang() })); draft = {}; location.hash = `#/p/${r.id}/stage/1`; }),
@@ -266,7 +274,7 @@ const submits = {
   decide: () => work('decide', async () => { const a = stage.assessments[0]; await api('POST', `${sp()}/decisions`, { choice: val('d.choice', a.proposal), reason: val('d.reason'), assessment_id: a.id }); clearDraft('d.choice', 'd.reason'); await reload(); toast(t('saved')); }),
   confirm: () => work('confirm', async () => { const r = await api('POST', `${sp()}/confirm`, { conclusion: val('c.text', stage.conclusion), next_scope: val('c.next', stage.next_scope), reason: val('c.reason') }); clearDraft('c.text', 'c.next', 'c.reason'); await reload(); toast(t('saved')); flagged(r); }),
   send: () => { const v = val('chat').trim(); if (!v || busy) return; const old = stage.messages; stage.messages = [...old, { role: 'user', content: v }]; clearDraft('chat'); work('send', async () => { try { await api('POST', `${sp()}/chat`, { text: v }); await reload(); } catch (e) { stage.messages = old; setDraft('chat', v); throw e; } }); },
-  key: (f) => { const v = f.elements.key?.value.trim(); if (!v) return; work('key', async () => { settings = await api('PUT', `/keys/${f.dataset.name}`, { value: v }); delete tests[f.dataset.name]; toast(t('saved')); }); },
+  key: (f) => { const v = f.elements.key?.value.trim(); if (!v) return; work('key', async () => { settings = await api('PUT', `/keys/${f.dataset.name}`, { value: v }); toast(t('saved')); }); },
   oc: (f) => { const k = f.elements.key.value.trim(); work('oc', async () => { settings = await api('PUT', '/settings', { oc_base_url: val('oc_base_url', settings.oc_base_url), oc_model: val('oc_model', settings.oc_model) }); if (k) settings = await api('PUT', '/keys/openai_compatible', { value: k }); toast(t('saved')); }); },
 };
 const briefBody = (p) => ({ name: val('name', p.name), lang: val('lang', p.lang), brief: Object.fromEntries(BRIEF.map((k) => [k, val(`brief.${k}`, p.brief[k])])) });
@@ -285,6 +293,7 @@ document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset.topic) { stage.topics[Number(el.dataset.topic)].on = el.checked; api('PUT', sp(), { topics: stage.topics }).catch((x) => toast(errText(x))); }
   if (el.dataset.set) { const k = el.dataset.set, v = el.type === 'checkbox' ? el.checked : el.value; if (k === 'free_mode' && !v && !confirm(t('free_off'))) { el.checked = true; return; } work('set', async () => { settings = await api('PUT', '/settings', { [k]: v }); }); }
+  if (el.id === 'restore' && el.files[0]) { const f = el.files[0]; work('restore', async () => { let data; try { data = JSON.parse(await f.text()); } catch { throw { code: 'bad_backup' }; } const r = await api('POST', '/import', data); toast(t('restored')); location.hash = `#/p/${r.id}/brief`; }); }
   if (el.dataset.limit) work('set', async () => { settings = await api('PUT', '/settings', { limits: { [el.dataset.limit]: el.value } }); });
 });
 

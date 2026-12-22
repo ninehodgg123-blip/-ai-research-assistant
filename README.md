@@ -15,7 +15,7 @@
    cd research-assistant
    ```
 3. สั่ง `npm start` แล้วเปิด http://localhost:3000
-4. ไปที่หน้า **ตั้งค่า** ใส่คีย์ Gemini และ Tavily แล้วกด **ทดสอบ**
+4. ไปที่หน้า **ตั้งค่า** ใส่คีย์ Gemini และ Tavily แล้วกด **ทดสอบทั้งสามบริการ**
 
 ปิดเว็บด้วย Ctrl+C ข้อมูลทั้งหมดอยู่ในโฟลเดอร์ `data/` สำรองข้อมูลโดยปิดเว็บแล้วคัดลอกโฟลเดอร์นี้
 
@@ -25,9 +25,11 @@
 |---|---|---|---|
 | Gemini | ใช่ | [Google AI Studio](https://aistudio.google.com/apikey) กด Create API key | ใช้ Google Cloud project ที่ **ไม่ผูกบัตร** Google อาจนำข้อความใน Free Tier ไปปรับปรุงบริการ จึงไม่ควรใส่ข้อมูลลับ |
 | Tavily | ใช่ ถ้าต้องการค้นเว็บ | [app.tavily.com](https://app.tavily.com) สมัครแล้วคัดลอกคีย์ | อย่าเปิด Pay-as-you-go |
-| OpenAlex | ไม่ | [openalex.org](https://openalex.org/settings/api) | ใช้ได้เลยโดยไม่มีคีย์ คีย์ฟรีเพิ่มโควตาต่อวัน 10 เท่า |
+| OpenAlex | ไม่ | [openalex.org](https://openalex.org/settings/api-key) | ใช้ได้เลยโดยไม่มีคีย์ คีย์ฟรีเพิ่มโควตาต่อวัน 10 เท่า |
 | Crossref | ไม่ | ไม่มีคีย์ | |
 | Semantic Scholar | ไม่ | [แบบฟอร์มขอคีย์](https://www.semanticscholar.org/product/api) | ปิดไว้เป็นค่าเริ่มต้น ถ้าไม่มีคีย์มักถูกจำกัดความถี่ |
+
+ขั้นตอนละเอียดทั้งบนเครื่องและบนโฮสต์อยู่ใน [docs/API-KEYS.md](docs/API-KEYS.md)
 
 ใส่คีย์ได้ 2 ทาง: หน้าตั้งค่าในเว็บ (เก็บใน `data/secrets.json`) หรือไฟล์ `.env` (คัดลอกจาก `.env.example`)
 ทั้งสองที่อยู่ใน `.gitignore` และเบราว์เซอร์ไม่เคยได้รับคีย์กลับไป **ห้ามวางคีย์ในไฟล์อื่น** เพราะ repo นี้เป็นสาธารณะ
@@ -75,7 +77,9 @@
 
 **เพิ่มผู้ให้บริการใหม่:** AI เพิ่มใน `server/providers/ai.js` ระบบค้นหาเพิ่มใน `server/providers/search.js` และใส่เพดานใน `server/quota.js`
 
-**นำขึ้นออนไลน์:** ใช้โฮสต์ที่รัน Node.js และมีดิสก์ถาวร มี `Dockerfile` ให้แล้ว
+**นำขึ้นออนไลน์แบบฟรี:** ใช้ Render ตาม [ขั้นตอนนี้](docs/API-KEYS.md) แต่ข้อมูลไม่ถาวร ต้องใช้ไฟล์สำรอง
+
+**นำขึ้นออนไลน์แบบเก็บข้อมูลถาวร:** ใช้โฮสต์ที่รัน Node.js และมีดิสก์ถาวร มี `Dockerfile` ให้แล้ว
 
 ```
 docker build -t research-assistant .
