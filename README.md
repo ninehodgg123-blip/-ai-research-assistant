@@ -7,6 +7,8 @@
 
 ## เริ่มใช้งาน
 
+**Windows PowerShell:** ถ้าขึ้นว่า `npm.ps1 cannot be loaded because running scripts is disabled` ให้พิมพ์ `npm.cmd` แทน `npm` ทุกคำสั่ง เช่น `npm.cmd start` และ `npm.cmd run update`
+
 1. ติดตั้ง [Node.js](https://nodejs.org) รุ่น LTS (ต้องเป็น 22.13 ขึ้นไป) ตรวจด้วย `node -v`
 2. ดาวน์โหลดโค้ด แล้วเปิด Terminal (Windows ใช้ PowerShell) ในโฟลเดอร์นั้น ถ้าใช้ Git ให้ตั้งชื่อโฟลเดอร์เอง เพราะชื่อ repo ขึ้นต้นด้วยขีด
 
