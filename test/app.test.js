@@ -7,7 +7,9 @@ import { call, finish, forget, ok, root, stop, stub } from './setup.js';
 
 after(stop);
 const S = (n) => `/api/projects/1/stages/${n}`;
-const research = async (n, level) => { await ok('PUT', S(n), { settings: { level } }); const plan = await ok('POST', `${S(n)}/plan`); const { id } = await ok('POST', `${S(n)}/run`, { queries: plan.queries }); return finish(id); };
+const research = async (n, level = 'standard') => { await ok('PUT', '/api/settings', { research_level: level }); return finish((await ok('POST', `${S(n)}/run`, {})).id); };
+const afterPlan = async (id) => { while (!(await ok('GET', `/api/runs/${id}`)).log.some((x) => x.code === 'search')) await new Promise((r) => setTimeout(r, 2)); };
+const planPrompt = () => stub.prompts.filter((x) => x.prompt.startsWith('Plan the evidence')).at(-1).prompt;
 
 test('requests: foreign host and missing header are refused', async () => {
   assert.equal((await call('POST', '/api/projects', { name: 'x' }, {})).status, 403);
@@ -19,7 +21,7 @@ test('requests: foreign host and missing header are refused', async () => {
 test('without keys the state is reported honestly', async () => {
   const s = await ok('GET', '/api/settings'); assert.equal(s.ai.ready, false);
   await ok('POST', '/api/projects', { name: 'ทดสอบ', brief: { question: 'Solo Economy?', budget: '5000' }, lang: 'th' });
-  const r = await call('POST', `${S(1)}/plan`); assert.equal(r.status, 409); assert.equal(r.json.error.code, 'no_key'); assert.equal(stub.calls.gemini, 0);
+  const r = await call('POST', `${S(1)}/run`, {}); assert.equal(r.status, 409); assert.equal(r.json.error.code, 'no_key'); assert.equal(stub.calls.gemini, 0);
 });
 test('keys are stored on the server and never returned', async () => {
   for (const k of ['gemini', 'tavily']) await ok('PUT', `/api/keys/${k}`, { value: `SECRET-${k}-123` });
@@ -28,8 +30,8 @@ test('keys are stored on the server and never returned', async () => {
   assert.ok(!readFileSync(join(process.env.DATA_DIR, 'app.db')).includes('SECRET'));
 });
 test('research: search, read level, grades, citation checks, year filter', async () => {
-  await ok('PUT', S(1), { settings: { from: 2020 } });
-  const r = await research(1, 'standard'); assert.equal(r.status, 'done', JSON.stringify(r.error));
+  stub.limits = { countries: ['Thailand'], from_year: 2020, to_year: 'x', source_types: ['nonsense'] };
+  const r = await research(1, 'standard'); stub.limits = undefined; assert.equal(r.status, 'done', JSON.stringify(r.error));
   const b = await ok('GET', S(1)); const f = b.result.topics[0].findings;
   assert.deepEqual(f.map((x) => x.kind), ['fact', 'unverified', 'unverified', 'fact', 'hypothesis']);
   assert.ok(f[3].flags.includes('number_check')); assert.ok(!b.result.summary.includes('S999')); assert.ok(!JSON.stringify(b.result.tables).includes('S999'));
@@ -38,6 +40,7 @@ test('research: search, read level, grades, citation checks, year filter', async
   const paper = b.sources.find((s) => s.doi); assert.equal(paper.doi_status, 'verified'); assert.equal(paper.read_level, 'abstract'); assert.equal(paper.abstract, 'We tested packs');
   const page = b.sources.find((s) => s.type === 'government'); assert.equal(page.read_level, 'full'); assert.ok(page.assessment.grade);
   assert.equal(b.history.length, 4); assert.equal(b.versions.length, 1); assert.equal(stub.tavilyBodies[0].start_date, '2020-01-01'); assert.equal(stub.tavilyBodies[0].country, 'thailand');
+  assert.ok(planPrompt().includes('only place where the user states wishes and limits')); assert.equal(b.settings.source_types.length, 7);
 });
 test('levels do different work', async () => {
   const before = { ...stub.calls }; await research(9, 'quick'); const quick = stub.calls.gemini - before.gemini;
@@ -46,37 +49,47 @@ test('levels do different work', async () => {
   const b = await ok('GET', S(9)); assert.deepEqual(b.result.second_check, { supported: 1, partial: 0, unsupported: 1, unchecked: 0 });
   assert.equal(b.result.topics[0].findings[3].kind, 'unverified'); assert.ok(['full', 'partial'].includes(b.sources.find((s) => s.doi).read_level));
 });
-test('advisor disagrees, the decision keeps reason and stance', async () => {
-  const a = await ok('POST', `${S(1)}/assess`, { proposal: 'กลุ่ม A' }); assert.equal(a.result.stance, 'disagree'); assert.deepEqual(a.result.supporting[0].sources, [1]);
-  assert.equal((await call('POST', `${S(1)}/decisions`, { choice: 'A', reason: '' })).status, 400);
-  await ok('POST', `${S(1)}/decisions`, { choice: 'กลุ่ม A', reason: 'เข้าถึงง่าย', assessment_id: a.id });
-  const d = (await ok('GET', '/api/projects/1')).decisions[0]; assert.equal(d.ai_stance, 'disagree'); assert.equal(d.reason, 'เข้าถึงง่าย');
+test('limits come from the brief, not from an earlier search or a form', async () => {
+  forget(); stub.limits = { countries: ['Japan', 'Thailand'] }; await research(1, 'quick'); assert.deepEqual([(await ok('GET', S(1))).settings.geo, (await ok('GET', S(1))).settings.countries, (await ok('GET', S(1))).settings.from], ['compare', 'Japan, Thailand', null]);
+  forget(); stub.limits = undefined; await research(1, 'quick'); assert.equal((await ok('GET', S(1))).settings.geo, 'thailand');
+  for (const [m, p] of [['PUT', ''], ['POST', '/plan'], ['POST', '/topics'], ['POST', '/assess'], ['POST', '/decisions'], ['POST', '/confirm']]) assert.equal((await call(m, S(1) + p, {})).status, 404, `${m} ${p} is gone`);
+  assert.equal((await call('PUT', '/api/settings', { research_level: 'huge' })).status, 400);
 });
-test('only confirmed conclusions reach later stages; changes flag them', async () => {
-  await ok('POST', `${S(2)}/plan`); assert.ok(stub.prompts.at(-1).prompt.includes('(none confirmed yet)'));
-  await ok('POST', `${S(1)}/confirm`, { conclusion: 'CONCLUSION-ONE', next_scope: 'SCOPE-ONE', reason: 'r' });
-  await ok('POST', `${S(2)}/plan`); const p = stub.prompts.at(-1).prompt; assert.ok(p.includes('CONCLUSION-ONE') && p.includes('SCOPE-ONE') && p.includes('Solo Economy?'));
-  await ok('POST', `${S(2)}/confirm`, { conclusion: 'TWO', reason: 'r' });
-  const r = await ok('POST', `${S(1)}/confirm`, { conclusion: 'CHANGED', reason: 'new data' }); assert.deepEqual(r.flagged.map((x) => x.n), [2, 9]);
+test('conversation: objection keeps the conclusion, a good point changes it, a gap offers a search', async () => {
+  assert.equal((await ok('GET', S(1))).working.text, 'draft [S1]');
+  let r = await ok('POST', `${S(1)}/chat`, { text: 'NO กลุ่ม A' }); assert.deepEqual([r.stance, r.conclusion, r.search], ['disagree', '', null]); assert.equal(r.reply, 'echo NO กลุ่ม A [S1]');
+  let b = await ok('GET', S(1)); assert.equal(b.working.text, 'draft [S1]'); assert.equal(b.messages.at(-1).meta.stance, 'disagree');
+  r = await ok('POST', `${S(1)}/chat`, { text: 'SET CONCLUSION-ONE' }); b = await ok('GET', S(1)); assert.equal(b.working.text, 'CONCLUSION-ONE'); assert.ok(stub.prompts.at(-1).system.includes('draft [S1]'));
+  r = await ok('POST', `${S(1)}/chat`, { text: 'FIND ราคา' }); assert.deepEqual(r.search, { mode: 'compare', focus: 'ราคา' }); assert.ok(stub.prompts.at(-1).system.includes('CONCLUSION-ONE'));
+});
+test('next stage: accepted conclusions travel on; later changes flag what used them', async () => {
+  assert.equal((await call('POST', `${S(2)}/accept`)).status, 400, 'nothing to accept yet');
+  await research(2, 'quick'); assert.ok(planPrompt().includes('(none confirmed yet)'), 'not accepted, not passed on');
+  await ok('POST', `${S(1)}/accept`); let o = await ok('GET', '/api/projects/1'); assert.equal(o.stages[0].status, 'confirmed'); assert.equal(o.decisions[0].choice, 'CONCLUSION-ONE'); assert.ok(o.decisions[0].reason.includes('SET CONCLUSION-ONE')); assert.equal(o.decisions[0].ai_stance, 'conditional');
+  await research(2, 'quick'); const p = planPrompt(); assert.ok(p.includes('CONCLUSION-ONE') && p.includes('Solo Economy?'));
+  await ok('POST', `${S(2)}/accept`); assert.deepEqual((await ok('POST', `${S(2)}/accept`)).flagged, []); assert.equal((await ok('GET', '/api/projects/1')).decisions.length, 2, 'pressing next twice records once');
+  await ok('POST', `${S(1)}/chat`, { text: 'SET CHANGED' }); assert.equal((await ok('GET', '/api/projects/1')).stages[1].status, 'confirmed', 'talk alone changes nothing later');
+  assert.deepEqual((await ok('POST', `${S(1)}/accept`)).flagged.map((x) => x.n), [2, 9]);
   let b = await ok('GET', S(2)); assert.equal(b.status, 'needs_review'); assert.ok(b.review[0].before.includes('CONCLUSION-ONE'));
-  assert.equal((await ok('POST', `${S(2)}/impact`)).topics[0].action, 'redo');
-  const again = await ok('POST', `${S(2)}/confirm`, { conclusion: 'TWO' }); assert.equal(again.flagged.length, 0);
-  b = await ok('GET', S(2)); assert.equal(b.status, 'confirmed'); assert.equal(b.review.length, 0);
-  assert.ok((await ok('PUT', '/api/projects/1', { brief: { budget: '9000' } })).flagged.length >= 3);
+  assert.equal((await ok('POST', `${S(2)}/accept`)).flagged.length, 0); b = await ok('GET', S(2)); assert.equal(b.status, 'confirmed'); assert.equal(b.review.length, 0);
+  assert.ok((await ok('PUT', '/api/projects/1', { brief: { budget: '9000' } })).flagged.length >= 2);
 });
-test('chat knows the project and drops invented citations', async () => {
-  const r = await ok('POST', `${S(2)}/chat`, { text: 'สวัสดี' }); assert.equal(r.reply.trim(), 'echo สวัสดี [S1]');
-  assert.ok(stub.prompts.at(-1).system.includes('CHANGED')); assert.equal((await ok('GET', S(2))).messages.length, 2);
+test('a follow-up search knows the conversation and keeps the chosen direction', async () => {
+  await ok('POST', `${S(1)}/chat`, { text: 'SET ทิศทาง ก' });
+  const r = await finish((await ok('POST', `${S(1)}/run`, { mode: 'more', focus: 'ราคา' })).id); assert.equal(r.status, 'done', JSON.stringify(r.error));
+  const w = stub.prompts.filter((x) => x.prompt.startsWith('Write the study')).at(-1).prompt; assert.ok(w.includes('<data name="current_conclusion">\nทิศทาง ก') && w.includes('User: SET ทิศทาง ก')); assert.ok(planPrompt().includes('User: SET ทิศทาง ก'));
+  const b = await ok('GET', S(1)); assert.ok(b.working.text.startsWith('draft [S')); assert.equal(b.messages.length, 10); assert.equal(b.status, 'needs_review');
+  await ok('POST', `${S(1)}/chat`, { text: 'SET CHANGED' }); await ok('POST', `${S(1)}/accept`);
 });
 test('evaluation and exports', async () => {
   const e = await ok('POST', '/api/projects/1/evaluate'); assert.deepEqual(e.items.map((i) => [i.field, i.verdict]), [['question', 'partial'], ['budget', 'cannot_tell']]);
-  const md = (await call('GET', '/api/projects/1/export/report.md')).text; assert.ok(md.includes('CHANGED') && md.includes('เข้าถึงง่าย') && md.includes('Doe, J. M. (2023)') && !md.includes('undefined'));
+  const md = (await call('GET', '/api/projects/1/export/report.md')).text; assert.ok(md.includes('CHANGED') && md.includes('Doe, J. M. (2023)') && !md.includes('undefined'));
   const html = (await call('GET', '/api/projects/1/export/report.html')).text; assert.ok(html.includes('<table>') && !html.includes('undefined'));
   assert.ok((await call('GET', '/api/projects/1/export/slides.md')).text.startsWith('---\nmarp: true'));
 });
 test('nothing found: says so, invents nothing', async () => {
   forget(); stub.mode = 'nothing'; const r = await research(3, 'quick'); stub.mode = 'ok'; assert.equal(r.status, 'done');
-  const b = await ok('GET', S(3)); assert.equal(b.result.insufficient, true); assert.equal(b.result.topics, undefined);
+  const b = await ok('GET', S(3)); assert.equal(b.result.insufficient, true); assert.equal(b.result.topics, undefined); assert.ok(b.working.text.includes('ยังไม่พบหลักฐานเพียงพอ'));
 });
 test('Tavily limit stops Tavily only and the result says it is incomplete', async () => {
   forget(); const before = stub.calls.tavily; stub.mode = 'tavily-limit'; const r = await research(4, 'quick'); stub.mode = 'ok';
@@ -97,20 +110,18 @@ test('follow-up: keeps sources and judgements, reuses searches, old result stays
   assert.equal((await call('POST', `${S(8)}/use-run`, { run: id })).status, 404); assert.equal((await call('POST', `${S(8)}/run`, { mode: 'more', focus: 'x' })).status, 400);
 });
 test('one click: plans by itself; Crossref takes over when OpenAlex fails; short overload is waited out', async () => {
-  await ok('PUT', S(8), { settings: { level: 'quick' }, scope: { topic: 'หัวข้อใหม่' } }); stub.mode = 'openalex-down';
+  forget(); stub.mode = 'openalex-down';
   let r = await finish((await ok('POST', `${S(8)}/run`, {})).id); stub.mode = 'ok'; assert.equal(r.status, 'done', JSON.stringify(r.error)); assert.equal(r.log[0].code, 'plan');
-  if (!r.log.some((x) => x.code === 'search' && x.provider === 'openalex' && x.cached)) assert.ok(r.log.some((x) => x.code === 'search' && x.provider === 'crossref' && x.found === 1));
+  assert.ok(r.log.some((x) => x.code === 'search' && x.provider === 'crossref' && x.found === 1));
   stub.mode = 'overloaded'; stub.fails = 2; const d = await call('POST', `${S(8)}/chat`, { text: 'a' }); assert.equal(d.status, 200);
   stub.fails = 9; assert.equal((await call('POST', `${S(8)}/chat`, { text: 'a' })).json.error.code, 'ai_busy'); stub.mode = 'ok';
 });
 test('same question with nothing changed costs no AI call', async () => {
-  const a = await ok('POST', `${S(8)}/assess`, { proposal: 'ทางเลือก ก' }); assert.equal(a.result.feasibility.level, 'low'); assert.equal(a.result.risks.length, 1);
-  const n = stub.calls.gemini; const b = await ok('POST', `${S(8)}/assess`, { proposal: 'ทางเลือก ก' }); assert.ok(b.reused); assert.equal(b.id, a.id); assert.equal(stub.calls.gemini, n);
+  await ok('POST', '/api/projects/1/evaluate'); const n = stub.calls.gemini; assert.ok((await ok('POST', '/api/projects/1/evaluate')).reused); assert.equal(stub.calls.gemini, n);
   assert.equal((await ok('POST', '/api/projects/1/brief-review')).issues[0].field, 'consumers');
 });
 test('AI quota: stops, keeps sources, resumes later', async () => {
-  const plan = await ok('POST', `${S(5)}/plan`); await ok('PUT', S(5), { settings: { level: 'quick' } }); stub.mode = 'gemini-daily';
-  const { id } = await ok('POST', `${S(5)}/run`, { queries: plan.queries }); let r = await finish(id); assert.equal(r.status, 'failed'); assert.equal(r.error.code, 'quota');
+  forget(); const { id } = await ok('POST', `${S(5)}/run`, {}); await afterPlan(id); stub.mode = 'gemini-daily'; let r = await finish(id); assert.equal(r.status, 'failed'); assert.equal(r.error.code, 'quota');
   const n = stub.calls.gemini; assert.equal((await call('POST', `${S(5)}/chat`, { text: 'x' })).status, 429); assert.equal(stub.calls.gemini, n, 'no call may leave after the quota is gone');
   stub.mode = 'ok'; await ok('PUT', '/api/keys/gemini', { value: 'k2' }); const oa = stub.calls.openalex;
   await ok('POST', `/api/runs/${id}/resume`); r = await finish(id); assert.equal(r.status, 'done'); assert.equal(stub.calls.openalex, oa);
@@ -125,7 +136,7 @@ test('own limit is enforced before any call; Free Mode caps Tavily and blocks pa
   await ok('PUT', '/api/settings', { ai_provider: 'gemini' });
 });
 test('malformed AI output is an error, not a result', async () => {
-  stub.mode = 'bad-json'; const r = await call('POST', `${S(6)}/plan`); stub.mode = 'ok'; assert.equal(r.json.error.code, 'ai_format');
+  stub.mode = 'bad-json'; const r = await call('POST', `${S(6)}/chat`, { text: 'x' }); const q = await finish((await ok('POST', `${S(6)}/run`, {})).id); stub.mode = 'ok'; assert.equal(r.json.error.code, 'ai_format'); assert.equal(q.error.code, 'ai_format'); assert.equal((await ok('GET', S(6))).working, null);
 });
 test('connection test: real outcome per service, no key in any answer', async () => {
   for (const k of ['gemini', 'tavily', 'openalex']) await ok('PUT', `/api/keys/${k}`, { value: `SECRET-${k}` });
@@ -138,7 +149,7 @@ test('connection test: real outcome per service, no key in any answer', async ()
 test('backup restores a whole project and refuses other files', async () => {
   const file = (await call('GET', '/api/projects/1/export/backup.json')); assert.ok(!file.text.includes('SECRET'));
   const { ids: [id] } = await ok('POST', '/api/import', file.json); assert.notEqual(id, 1);
-  for (const n of [1, 9]) { const [a, b] = [await ok('GET', `/api/projects/1/stages/${n}`), await ok('GET', `/api/projects/${id}/stages/${n}`)]; for (const k of ['conclusion', 'status', 'messages', 'assessments']) assert.deepEqual(b[k].length ?? b[k], a[k].length ?? a[k]); assert.deepEqual(b.result.topics, a.result.topics); assert.deepEqual(b.sources.map((s) => [s.num, s.assessment]), a.sources.map((s) => [s.num, s.assessment])); }
+  for (const n of [1, 9]) { const [a, b] = [await ok('GET', `/api/projects/1/stages/${n}`), await ok('GET', `/api/projects/${id}/stages/${n}`)]; for (const k of ['conclusion', 'status', 'messages', 'working']) assert.deepEqual(b[k].length ?? b[k], a[k].length ?? a[k]); assert.deepEqual(b.result.topics, a.result.topics); assert.deepEqual(b.sources.map((s) => [s.num, s.assessment]), a.sources.map((s) => [s.num, s.assessment])); }
   const before = (await ok('GET', '/api/projects')).length;
   for (const bad of [{}, { ...file.json, stages: [] }, { ...file.json, run_sources: [{ run_id: 9999, source_id: 1 }] }, { ...file.json, runs: [{ ...file.json.runs[0], log: '{' }] }]) assert.equal((await call('POST', '/api/import', bad)).json.error.code, 'bad_backup');
   assert.equal((await ok('GET', '/api/projects')).length, before);

@@ -5,19 +5,19 @@ import { fail } from './errors.js';
 const FORMAT = 'research-workspace-backup';
 // Column lists are fixed here, so a file can never choose which columns are written.
 const TABLES = {
-  stages: ['n', 'status', 'scope', 'settings', 'topics', 'plan', 'conclusion', 'next_scope', 'confirmed_at', 'review', 'active_run'],
+  stages: ['n', 'status', 'scope', 'settings', 'topics', 'plan', 'conclusion', 'next_scope', 'confirmed_at', 'review', 'active_run', 'draft'],
   runs: ['id', 'n', 'status', 'level', 'queries', 'log', 'result', 'error', 'created_at', 'finished_at', 'mode', 'focus', 'base_run'],
   sources: ['id', 'num', 'key', 'data', 'content', 'created_at'],
   searches: ['run_id', 'n', 'provider', 'query', 'lang', 'round', 'results', 'error', 'created_at'],
   assessments: ['n', 'proposal', 'result', 'created_at'],
   decisions: ['n', 'kind', 'choice', 'reason', 'ai_stance', 'ai_advice', 'created_at'],
-  messages: ['n', 'role', 'content', 'created_at'],
+  messages: ['n', 'role', 'content', 'created_at', 'meta'],
   evaluations: ['result', 'created_at'],
 };
 const JSON_COLS = ['scope', 'settings', 'topics', 'plan', 'review', 'queries', 'log', 'result', 'data', 'brief', 'assessment'];
 
-// Columns added after version 0.1: older files lack them, so these values are filled in.
-const DEFAULTS = { mode: 'new', focus: '' };
+// Columns added after the first version: older files lack them, so these values are filled in.
+const DEFAULTS = { mode: 'new', focus: '', draft: '', meta: '' };
 
 export const exportAll = () => `{"format":"${FORMAT}-all","version":1,"projects":[${all('SELECT id FROM projects ORDER BY id').map((p) => exportBackup(p.id)).join(',')}]}`;
 export function exportBackup(pid) {

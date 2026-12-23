@@ -64,7 +64,6 @@ export function estimate(level) {
   return { ai: (l.rounds - 1) + Math.ceil(l.maxSources / ASSESS_BATCH) + 1 + (l.verify ? 1 : 0), tavily: l.rounds * l.web * perDepth + Math.ceil(l.fullText / 5), openalex: l.rounds * l.academic, crossref: l.doiChecks };
 }
 export const SOURCE_TYPES = ['research', 'journal', 'government', 'market_research', 'company', 'news', 'web'];
-export const GEO = ['thailand', 'international', 'custom', 'compare'];
 
 export function downstream(n) {
   const out = new Map();

@@ -1,9 +1,9 @@
 // Project state: create, update, confirm conclusions and flag the stages that a change affects.
 import { all, get, now, run as sql, tx } from './db.js';
-import { BRIEF_FIELDS, SCOPE_FIELDS, latestRun, loadProject, loadStage, runSources } from './context.js';
+import { BRIEF_FIELDS, latestRun, loadProject, loadStage, messageMeta, runSources, workingConclusion } from './context.js';
 import { fail } from './errors.js';
 import { defaultSettings } from './research.js';
-import { GEO, LEVELS, SOURCE_TYPES, STAGES, downstream } from './stages.js';
+import { STAGES, downstream } from './stages.js';
 
 const text = (v, max = 5000) => (typeof v === 'string' ? v.slice(0, max) : '');
 const cleanBrief = (b = {}) => Object.fromEntries(BRIEF_FIELDS.map((k) => [k, text(b[k])]));
@@ -12,7 +12,7 @@ export function createProject({ name, brief, lang }) {
   if (!text(name).trim()) fail('invalid', 'Project name is required');
   return tx(() => {
     const t = now(), id = Number(sql('INSERT INTO projects(name,brief,lang,created_at,updated_at) VALUES(?,?,?,?,?)', text(name, 200).trim(), JSON.stringify(cleanBrief(brief)), lang === 'en' ? 'en' : 'th', t, t).lastInsertRowid);
-    for (const s of STAGES) sql('INSERT INTO stages(project_id,n,settings) VALUES(?,?,?)', id, s.n, JSON.stringify(defaultSettings()));
+    for (const s of STAGES) sql('INSERT INTO stages(project_id,n,settings) VALUES(?,?,?)', id, s.n, JSON.stringify(defaultSettings(lang === 'en' ? 'en' : 'th')));
     return id;
   });
 }
@@ -22,7 +22,7 @@ export function listProjects() {
 /** Switches the stage to an earlier result. */
 export function useRun(pid, n, runId) {
   get('SELECT 1 FROM runs WHERE id=? AND project_id=? AND n=? AND result IS NOT NULL', Number(runId), Number(pid), Number(n)) || fail('not_found', 'run not found');
-  sql('UPDATE stages SET active_run=? WHERE project_id=? AND n=?', Number(runId), Number(pid), Number(n));
+  sql('UPDATE stages SET active_run=?, draft=\'\' WHERE project_id=? AND n=?', Number(runId), Number(pid), Number(n));
 }
 export const touch = (id) => sql('UPDATE projects SET updated_at=? WHERE id=?', now(), Number(id));
 
@@ -54,37 +54,27 @@ export function deleteProject(id) {
   sql('DELETE FROM projects WHERE id=?', Number(id));
 }
 
-export function updateStage(pid, n, { scope, settings, topics }) {
-  const st = loadStage(pid, n), thisYear = new Date().getFullYear();
-  if (scope) st.scope = Object.fromEntries(SCOPE_FIELDS.map((k) => [k, text(scope[k], 2000)]));
-  if (settings) {
-    const s = { ...st.settings, ...settings }, year = (v) => (v === null || v === '' ? null : Number.isInteger(Number(v)) && v >= 1900 && v <= thisYear ? Number(v) : fail('invalid', 'Year is out of range'));
-    st.settings = { level: LEVELS[s.level] ? s.level : 'standard', geo: GEO.includes(s.geo) ? s.geo : 'thailand', countries: text(s.countries, 300), source_types: SOURCE_TYPES.filter((t) => s.source_types?.includes(t)), from: year(s.from), to: year(s.to), prefer: text(s.prefer, 500) };
-    if (!st.settings.source_types.length) fail('invalid', 'Choose at least one source type');
-    if (st.settings.from && st.settings.to && st.settings.from > st.settings.to) fail('invalid', 'Year range is reversed');
-  }
-  if (Array.isArray(topics)) st.topics = topics.slice(0, 30).map((t) => ({ title: text(t.title, 120).trim(), why: text(t.why, 400), on: t.on !== false })).filter((t) => t.title);
-  sql('UPDATE stages SET scope=?, settings=?, topics=? WHERE project_id=? AND n=?', JSON.stringify(st.scope), JSON.stringify(st.settings), JSON.stringify(st.topics), st.project_id, st.n);
-  touch(pid);
+/** "Next stage": the result, as it stands after the conversation, becomes the accepted conclusion. */
+export function acceptStage(pid, n) {
+  const p = loadProject(pid), st = loadStage(pid, n), w = workingConclusion(pid, n) || fail('invalid', 'Nothing to accept yet');
+  if (get("SELECT 1 FROM runs WHERE project_id=? AND n=? AND status='running'", p.id, st.n)) fail('busy', 'A run is in progress');
+  if (st.status === 'confirmed' && st.conclusion === w.text) return { flagged: [] };
+  const since = latestRun(pid, n)?.finished_at || '';
+  const talk = all("SELECT role, content, meta FROM messages WHERE project_id=? AND n=? AND created_at>? ORDER BY id", p.id, st.n, since), at = talk.findLastIndex((m) => messageMeta(m)?.conclusion);
+  const said = st.draft && at > 0 ? talk[at - 1].content : '', last = talk.map(messageMeta).findLast((m) => m && m.stance !== 'none');
+  const th = p.lang !== 'en', reason = said ? `${th ? 'ปรับตามที่คุยกับ AI' : 'Changed after talking with the AI'}: ${text(said, 500)}` : th ? 'รับผลค้นคว้าของขั้นตอนนี้' : 'Accepted the research result of this stage';
+  return confirmStage(pid, n, { conclusion: w.text, next_scope: w.next_scope, reason, ai_stance: last?.stance });
 }
-
-export function addDecision(pid, n, { choice, reason, assessment_id }) {
-  loadStage(pid, n);
-  if (!text(choice).trim() || !text(reason).trim()) fail('invalid', 'A decision needs a choice and a reason');
-  const a = assessment_id ? get('SELECT * FROM assessments WHERE id=? AND project_id=?', Number(assessment_id), Number(pid)) : null;
-  const res = a && JSON.parse(a.result);
-  sql('INSERT INTO decisions(project_id,n,kind,choice,reason,ai_stance,ai_advice,created_at) VALUES(?,?,?,?,?,?,?,?)', Number(pid), Number(n), 'scope', text(choice).trim(), text(reason).trim(), res?.stance || null, res?.advice || null, now());
-  touch(pid);
-}
-export function confirmStage(pid, n, { conclusion, reason, next_scope }) {
+const STANCE = { agree: 'support', partly: 'conditional', disagree: 'disagree' };
+function confirmStage(pid, n, { conclusion, reason, next_scope, ai_stance }) {
   const st = loadStage(pid, n), c = text(conclusion, 10000).trim(), ns = text(next_scope, 3000).trim();
   if (!c) fail('invalid', 'The conclusion is empty');
   const first = !st.conclusion, changed = st.conclusion !== c || st.next_scope !== ns;
   if (changed && !text(reason).trim()) fail('invalid', 'Please give a reason for this conclusion');
   return tx(() => {
-    sql("UPDATE stages SET conclusion=?, next_scope=?, status='confirmed', confirmed_at=?, review='[]' WHERE project_id=? AND n=?", c, ns, now(), st.project_id, st.n);
+    sql("UPDATE stages SET conclusion=?, next_scope=?, status='confirmed', confirmed_at=?, review='[]', draft='' WHERE project_id=? AND n=?", c, ns, now(), st.project_id, st.n);
     const why = text(reason).trim() || (st.review.length ? 'ทบทวนแล้ว ยังใช้ข้อสรุปเดิม / Reviewed, conclusion unchanged' : '');
-    if (why) sql('INSERT INTO decisions(project_id,n,kind,choice,reason,created_at) VALUES(?,?,?,?,?,?)', st.project_id, st.n, changed ? 'conclusion' : 'review', c, why, now());
+    if (why) sql('INSERT INTO decisions(project_id,n,kind,choice,reason,ai_stance,created_at) VALUES(?,?,?,?,?,?,?)', st.project_id, st.n, changed ? 'conclusion' : 'review', c, why, STANCE[ai_stance] || null, now());
     touch(pid);
     return { flagged: changed ? flag(st.project_id, st.n, first ? '(ยังไม่มีข้อสรุป / no conclusion yet)' : `${st.conclusion}\n${st.next_scope}`, `${c}\n${ns}`) : [] };
   });
@@ -94,12 +84,12 @@ const publicSource = ({ content, ...s }) => ({ ...s, text_preview: content.slice
 export function stageBundle(pid, n) {
   const st = loadStage(pid, n), r = latestRun(pid, n), last = get('SELECT id, status, level, log, error, created_at, mode, focus FROM runs WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 1', Number(pid), Number(n));
   return {
-    ...st, result: r ? { run_id: r.id, level: r.level, at: r.finished_at, ...r.result } : null,
+    ...st, working: workingConclusion(pid, n), result: r ? { run_id: r.id, level: r.level, at: r.finished_at, ...r.result } : null,
     sources: r ? runSources(r.id).map(publicSource) : [],
     last_run: last ? { ...last, log: JSON.parse(last.log), error: parseError(last.error), saved: get('SELECT COUNT(*) c FROM run_sources WHERE run_id=?', last.id).c } : null,
     versions: all('SELECT id, level, mode, focus, finished_at FROM runs WHERE project_id=? AND n=? AND result IS NOT NULL ORDER BY id DESC', Number(pid), Number(n)),
     assessments: all('SELECT id, proposal, result, created_at FROM assessments WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 10', Number(pid), Number(n)).map((a) => ({ ...a, result: JSON.parse(a.result) })),
-    messages: all('SELECT role, content, created_at FROM messages WHERE project_id=? AND n=? ORDER BY id', Number(pid), Number(n)),
+    messages: all('SELECT role, content, created_at, meta FROM messages WHERE project_id=? AND n=? ORDER BY id', Number(pid), Number(n)).map((m) => ({ ...m, meta: messageMeta(m) })),
     history: all('SELECT provider, query, lang, round, results, error, created_at FROM searches WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 100', Number(pid), Number(n)),
   };
 }

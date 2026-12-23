@@ -7,7 +7,7 @@ const existed = existsSync(join(DATA_DIR, 'app.db'));
 export const db = new DatabaseSync(join(DATA_DIR, 'app.db'));
 
 // ---------- safety copies: data/backups/ ----------
-const SCHEMA = 2;
+const SCHEMA = 3;
 const BACKUPS = join(DATA_DIR, 'backups');
 const copyTo = (name) => { mkdirSync(BACKUPS, { recursive: true }); const f = join(BACKUPS, name); if (!existsSync(f)) db.exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`); };
 const from = existed ? db.prepare('PRAGMA user_version').get().user_version || 1 : SCHEMA;
@@ -64,6 +64,8 @@ addColumn('stages', 'active_run', 'INTEGER');
 addColumn('runs', 'mode', "TEXT NOT NULL DEFAULT 'new'");
 addColumn('runs', 'focus', "TEXT NOT NULL DEFAULT ''");
 addColumn('runs', 'base_run', 'INTEGER');
+addColumn('stages', 'draft', "TEXT NOT NULL DEFAULT ''"); // conclusion as changed in the conversation, until it is accepted
+addColumn('messages', 'meta', "TEXT NOT NULL DEFAULT ''"); // {stance, search, conclusion} of an AI reply
 db.exec(`PRAGMA user_version = ${SCHEMA}`);
 db.prepare('DELETE FROM api_cache WHERE created_at < ?').run(new Date(Date.now() - 7 * 86400_000).toISOString());
 // Work that was running when the process stopped cannot continue by itself.

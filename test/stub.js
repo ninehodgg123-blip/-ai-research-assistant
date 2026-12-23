@@ -2,13 +2,13 @@
 import { createServer } from 'node:http';
 
 export const PAGE = 'TEST DATA. Survey of 400 people living alone in Bangkok. The market reached 1,250 million baht in 2024. 62% of respondents bought single-serve packs every week. ' + 'Filler sentence for the test page. '.repeat(20);
-export const stub = { mode: 'ok', calls: { gemini: 0, tavily: 0, openalex: 0, crossref: 0 }, prompts: [], tavilyBodies: [] };
+export const stub = { mode: 'ok', limits: undefined, calls: { gemini: 0, tavily: 0, openalex: 0, crossref: 0 }, prompts: [], tavilyBodies: [] };
 
 function ai(prompt, system) {
   if (prompt.startsWith('Connection test')) return { ok: true };
   const ids = [...prompt.matchAll(/<source [^>]*id="(S\d+)"/g)].map((m) => m[1]);
   if (prompt.startsWith('Review this project brief')) return { verdict: 'improve', summary: 'กว้างไป', issues: [{ field: 'consumers', problem: 'p', suggestion: 's' }], sharper_question: 'คำถามที่คมขึ้น' };
-  if (prompt.startsWith('Plan the evidence')) return { goal: 'TEST goal', questions: ['q1'], queries: [{ q: 'คนอยู่คนเดียว ตลาด', channel: 'web', lang: 'th', target: 'government', why: 'w' }, { q: 'solo living market', channel: 'web', lang: 'en', target: 'news', why: 'w' }, { q: 'single person household packaging', channel: 'academic', lang: 'en', why: 'w' }], scope_warning: '' };
+  if (prompt.startsWith('Plan the evidence')) return { limits: stub.limits, goal: 'TEST goal', questions: ['q1'], queries: [{ q: 'คนอยู่คนเดียว ตลาด', channel: 'web', lang: 'th', target: 'government', why: 'w' }, { q: 'solo living market', channel: 'web', lang: 'en', target: 'news', why: 'w' }, { q: 'single person household packaging', channel: 'academic', lang: 'en', why: 'w' }] };
   if (prompt.startsWith('Decide whether more')) return { enough: false, missing: ['size'], queries: [{ q: `follow up ${stub.calls.gemini}`, channel: 'academic', lang: 'en' }] };
   if (prompt.startsWith('Judge each source')) return { sources: ids.map((id, i) => ({ id, type: 'news', method: { score: 2, reason: 'survey' }, sample: { score: 2, reason: 'n=400' }, relevance: { score: i === ids.length - 1 && ids.length > 2 ? 0 : 3, reason: 'on topic' }, area: { score: 3, reason: 'Bangkok' }, consistency: { score: null, reason: '' }, study_method: 'survey', study_sample: '400', findings: 'f', limitations: null, use_reason: 'u' })) };
   if (prompt.startsWith('Write the study result')) return {
@@ -22,11 +22,11 @@ function ai(prompt, system) {
     options: [{ name: 'A', description: 'd', pros: ['p'], cons: ['c'], sources: [ids[0]], brief_fit: 'ok' }, { name: 'B', description: 'd', pros: ['p'], cons: ['c'], sources: [], brief_fit: 'ok' }],
     recommendation: { option: 'A', reason: `r [${ids[0]}]`, confidence: 'medium' }, conclusion_draft: `draft [${ids[0]}]`, next_scope: 'next', lesson: { concept: 'TAM', explanation: 'e', check_question: 'q?' } };
   if (prompt.startsWith('Check claims')) return { checks: [{ claim: 1, verdict: 'supported' }, { claim: 2, verdict: 'unsupported', note: 'wrong share' }] };
-  if (prompt.includes('The user proposes this scope')) return { meaning: 'm', pros: ['p'], cons: ['c'], supporting: [{ text: 's', sources: ['S1', 'S999'] }], contradicting: [], brief_fit: { verdict: 'misaligned', reason: 'r' }, feasibility: { level: 'low', reason: 'งบไม่พอ [S1]' }, risks: [{ risk: 'r', response: 'x' }], more_research: ['x'], alternatives: [{ name: 'B', why: 'w' }], stance: 'disagree', advice: 'choose B', advice_reason: 'because [S1]', lesson: 'l' };
-  if (prompt.includes('Suggest 3 to 5 extra')) return { topics: [{ title: 'หัวข้อเพิ่ม', why: 'w' }] };
-  if (prompt.includes('An earlier part of the project changed')) return { topics: [{ title: 'x', action: 'redo', reason: 'r' }], advice: 'a' };
   if (prompt.startsWith('Evaluate whether')) return { items: [{ field: 'question', verdict: 'partial', reason: 'r', fix: 'f' }], links: 'ok', strengths: ['s'], weaknesses: ['w'], next_steps: ['n'] };
-  if (system.includes('You are the advisor beside')) return { answer: `echo ${prompt} [S1] [S999]`, needs_research: '' };
+  if (system.includes('You are the advisor beside')) { // "NO x" disagrees, "SET x" changes the conclusion, "FIND x" asks for a search
+    const [, word, rest] = /^(NO|SET|FIND) (.*)$/.exec(prompt) || [];
+    return { answer: `echo ${prompt} [S1] [S999]`, stance: { NO: 'disagree', SET: 'partly' }[word] || 'none', conclusion: word === 'SET' ? `${rest} [S999]` : '', search: { mode: 'compare', focus: word === 'FIND' ? rest : '' } };
+  }
   throw new Error('unknown prompt');
 }
 export const server = createServer(async (req, res) => {

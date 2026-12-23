@@ -5,7 +5,6 @@ import { fail } from './errors.js';
 
 export const BRIEF_FIELDS = ['objective', 'question', 'industry', 'geography', 'consumers', 'materials', 'budget', 'instructor', 'deliverable', 'extra'];
 const LABEL = { objective: 'Objective', question: 'Main question to answer', industry: 'Industry or trend', geography: 'Geographic scope', consumers: 'Initial consumer group', materials: 'Materials or technology', budget: 'Budget limits', instructor: "Instructor's requirements", deliverable: 'Deliverable format', extra: 'Other requirements' };
-export const SCOPE_FIELDS = ['topic', 'consumers', 'area', 'sources', 'years', 'focus', 'hypothesis'];
 
 const J = JSON.parse;
 export function loadProject(id) {
@@ -36,17 +35,28 @@ export function decisionsText(pid) {
   const rows = all('SELECT n, choice, reason, ai_stance FROM decisions WHERE project_id=? ORDER BY id DESC LIMIT 15', pid).reverse();
   return rows.length ? rows.map((d) => `- Stage ${d.n ?? '-'}: ${clip(d.choice, 300)} | user's reason: ${clip(d.reason, 300)}${d.ai_stance ? ` | advisor stance then: ${d.ai_stance}` : ''}`).join('\n') : '(none)';
 }
-export function scopeText(st) {
-  const names = { topic: 'Wants to study', consumers: 'Consumer group', area: 'Area', sources: 'Source preference', years: 'Years', focus: 'Special focus', hypothesis: 'Hypothesis to test' };
-  const s = SCOPE_FIELDS.filter((k) => st.scope[k]?.trim()).map((k) => `${names[k]}: ${st.scope[k].trim()}`);
-  const g = st.settings;
-  s.push(`Geography setting: ${g.geo}${g.countries ? ` (${g.countries})` : ''}`);
+/** Limits that the brief states (place, years, source types), as read by the planner. */
+export function limitsText(st) {
+  const g = st.settings, s = [`Area: ${g.geo === 'thailand' ? 'Thailand' : g.countries || 'not limited to one country'}`];
   if (g.from || g.to) s.push(`Year range: ${g.from || 'any'} to ${g.to || 'now'}`);
   s.push(`Allowed source types: ${(g.source_types || SOURCE_TYPES).join(', ')}`);
   return s.join('\n');
 }
-export function topicList(st, lang) {
-  return [...STAGES[st.n - 1].topics.map((t) => t[lang]), ...st.topics.filter((t) => t.on !== false).map((t) => t.title)];
+export const topicList = (st, lang) => STAGES[st.n - 1].topics.map((t) => t[lang]);
+export const messageMeta = (m) => { try { return m.meta ? J(m.meta) : null; } catch { return null; } };
+/** The latest exchange of a stage, so that a new search knows what the user objected to or chose. */
+export function talkText(pid, n) {
+  const rows = all('SELECT role, content FROM messages WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 8', Number(pid), Number(n)).reverse();
+  return rows.map((m) => `${m.role === 'user' ? 'User' : 'Advisor'}: ${clip(m.content, 600)}`).join('\n');
+}
+/** The conclusion that "next stage" would accept: changed in the conversation, else accepted after this result, else written by the research. */
+export function workingConclusion(pid, n) {
+  const p = loadProject(pid), st = loadStage(pid, n), r = latestRun(pid, n);
+  if (st.draft) return { text: st.draft, next_scope: '' };
+  if (st.conclusion && (!r || st.confirmed_at >= r.finished_at)) return { text: st.conclusion, next_scope: st.next_scope };
+  if (!r) return null;
+  if (r.result.insufficient) return { text: p.lang === 'en' ? 'Not enough evidence was found for this stage. It is still an open question.' : 'ยังไม่พบหลักฐานเพียงพอสำหรับขั้นตอนนี้ ถือเป็นคำถามที่ยังไม่มีคำตอบ', next_scope: '' };
+  return { text: r.result.conclusion_draft || r.result.summary, next_scope: r.result.next_scope || '' };
 }
 export function runSources(runId) {
   return all('SELECT s.*, rs.assessment, rs.excluded FROM run_sources rs JOIN sources s ON s.id=rs.source_id WHERE rs.run_id=? ORDER BY s.num', runId)

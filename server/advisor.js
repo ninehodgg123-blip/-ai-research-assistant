@@ -1,7 +1,7 @@
-// Advisor functions: suggest topics, assess the user's choice, chat, impact of a change, final evaluation.
+// Advisor functions: the conversation of a stage, the brief review and the final evaluation.
 import { createHash } from 'node:crypto';
-import { all, get, now, run as sql } from './db.js';
-import { BRIEF_FIELDS, RULES, briefText, clip, confirmedText, decisionsText, latestRun, loadProject, loadStage, runSources, scopeText, topicList } from './context.js';
+import { all, get, now, run as sql, tx } from './db.js';
+import { BRIEF_FIELDS, RULES, briefText, clip, confirmedText, decisionsText, latestRun, loadProject, loadStage, runSources, limitsText, messageMeta, workingConclusion } from './context.js';
 import { fail } from './errors.js';
 import { askJSON } from './providers/ai.js';
 import { STAGES } from './stages.js';
@@ -39,99 +39,38 @@ const head = (p, n) => `<data name="brief">\n${briefText(p)}\n</data>
 <data name="decisions">\n${decisionsText(p.id)}\n</data>
 Current stage ${n}: ${STAGES[n - 1].title.en}. ${STAGES[n - 1].purpose.en}`;
 
-export async function suggestTopics(pid, n) {
-  const p = loadProject(pid), st = loadStage(pid, n);
-  const d = await askJSON({
-    system: RULES(p.lang),
-    prompt: `${head(p, n)}
-Topics already on the list: ${topicList(st, 'en').join('; ')}
-Suggest 3 to 5 extra subtopics that this particular project needs at this stage and the list lacks.
-Shape: {"topics": [{"title": "short title", "why": "one sentence"}]}`,
-  });
-  const have = new Set(st.topics.map((t) => t.title));
-  const add = arr(d.topics).map((t) => ({ title: str(t?.title).slice(0, 120), why: str(t?.why).slice(0, 400), on: false })).filter((t) => t.title && !have.has(t.title)).slice(0, 5);
-  const topics = [...st.topics, ...add];
-  sql('UPDATE stages SET topics=? WHERE project_id=? AND n=?', JSON.stringify(topics), p.id, st.n);
-  return topics;
-}
-
-const STANCE = ['support', 'conditional', 'disagree', 'insufficient'];
-export async function assessChoice(pid, n, proposal) {
-  const p = loadProject(pid), st = loadStage(pid, n), ev = evidence(p.id, st.n);
-  if (!proposal?.trim()) fail('invalid', 'Nothing to assess');
-  // Asking the same thing again while nothing changed returns the saved assessment instead of spending quota.
-  const ctx = digest(proposal.trim(), briefText(p), confirmedText(p.id, 10), decisionsText(p.id), scopeText(st), ev.text, p.lang);
-  const same = all('SELECT id, proposal, result FROM assessments WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 10', p.id, st.n).map((a) => ({ ...a, result: JSON.parse(a.result) })).find((a) => a.result.ctx === ctx);
-  if (same) return { ...same, reused: true };
-  const d = await askJSON({
-    system: RULES(p.lang),
-    prompt: `${head(p, n)}
-<data name="user_scope">\n${scopeText(st)}\n</data>
-<data name="stage_evidence">\n${ev.text}\n</data>
-<data name="earlier_stages">\n${earlierEvidence(p.id, st.n)}\n</data>
-The user proposes this scope or choice:
-<data name="proposal">\n${proposal.trim()}\n</data>
-Assess it honestly. Cite evidence with [S#] marks that exist above. If this stage has no research yet, the stance is normally "insufficient"; the exception is a clear clash with the brief or with a confirmed conclusion.
-When the evidence covers a different group, area or period than the brief, treat it as weak support and say so.
-feasibility: can this student project really do it, given the budget, time, skills and access in the brief? Say what you could not judge.
-stance: support, conditional (good only under stated conditions), disagree, insufficient (evidence too thin to judge).
-Shape: {"meaning": "what this choice means in practice", "pros": [""], "cons": ["disadvantages and limits"], "supporting": [{"text": "", "sources": ["S1"]}], "contradicting": [{"text": "", "sources": ["S2"]}], "brief_fit": {"verdict": "aligned|partial|misaligned", "reason": ""}, "feasibility": {"level": "high|medium|low|unknown", "reason": ""}, "risks": [{"risk": "", "response": "how to reduce or test it"}], "more_research": [""], "alternatives": [{"name": "", "why": "why it may fit better"}], "stance": "support|conditional|disagree|insufficient", "advice": "what you recommend", "advice_reason": "why, with [S#] marks", "lesson": "the general principle a student should take from this decision"}`,
-  });
-  const nums = projectNums(p.id), cc = (t) => cleanCitations(str(t), nums);
-  const ev2 = (l) => arr(l).map((x) => ({ text: cc(x?.text ?? x), sources: arr(x?.sources).map((s) => Number(str(s).replace(/\D/g, ''))).filter((s) => nums.has(s)) })).filter((x) => x.text);
-  const result = {
-    meaning: cc(d.meaning), pros: arr(d.pros).map(cc), cons: arr(d.cons).map(cc), supporting: ev2(d.supporting), contradicting: ev2(d.contradicting),
-    brief_fit: { verdict: ['aligned', 'partial', 'misaligned'].includes(d.brief_fit?.verdict) ? d.brief_fit.verdict : 'partial', reason: cc(d.brief_fit?.reason) },
-    feasibility: { level: ['high', 'medium', 'low'].includes(d.feasibility?.level) ? d.feasibility.level : 'unknown', reason: cc(d.feasibility?.reason) },
-    risks: arr(d.risks).map((x) => ({ risk: cc(x?.risk), response: cc(x?.response) })).filter((x) => x.risk),
-    more_research: arr(d.more_research).map(str), alternatives: arr(d.alternatives).map((a) => ({ name: str(a?.name), why: cc(a?.why) })).filter((a) => a.name),
-    stance: STANCE.includes(d.stance) ? d.stance : 'insufficient', advice: cc(d.advice), advice_reason: cc(d.advice_reason), lesson: str(d.lesson), had_research: ev.has, ctx,
-  };
-  const id = Number(sql('INSERT INTO assessments(project_id,n,proposal,result,created_at) VALUES(?,?,?,?,?)', p.id, st.n, proposal.trim(), JSON.stringify(result), now()).lastInsertRowid);
-  return { id, proposal: proposal.trim(), result };
-}
-
+const STANCE = ['agree', 'partly', 'disagree'];
+/** The one conversation of a stage: the user asks or objects, the AI answers on evidence and may rewrite the conclusion. */
 export async function chat(pid, n, text) {
-  const p = loadProject(pid), st = loadStage(pid, n);
-  if (!text?.trim()) fail('invalid', 'Empty message');
-  const history = all('SELECT role, content FROM (SELECT * FROM messages WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 12) ORDER BY id', p.id, st.n);
+  const p = loadProject(pid), st = loadStage(pid, n), ask = str(text).trim(), ev = evidence(p.id, st.n), now0 = workingConclusion(p.id, st.n);
+  if (!ask) fail('invalid', 'Empty message');
+  const history = all('SELECT role, content, meta FROM (SELECT * FROM messages WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 12) ORDER BY id', p.id, st.n);
   const system = `${RULES(p.lang)}
 
-You are the advisor beside the user in this stage. Everything you know about the project is below.
+You are the advisor beside the user in this stage. The user has seen the result below and now asks about it, objects to it, or tells you which way they want to go. The user may have no research background, so use plain words. Everything you know about the project is below.
 ${head(p, n)}
-<data name="user_scope">\n${scopeText(st)}\n</data>
-<data name="stage_evidence">\n${evidence(p.id, st.n).text}\n</data>
+<data name="limits">\n${limitsText(st)}\n</data>
+<data name="stage_evidence">\n${ev.text}\n</data>
+<data name="current_conclusion">\n${now0?.text || '(none yet)'}\n</data>
 <data name="earlier_stages">\n${earlierEvidence(p.id, st.n)}\n</data>
-Answer from this evidence and mark sources as [S#]. General methods and concepts may be explained from your own knowledge, but say that they are general knowledge. Any market figure or study not listed above must be reported as not found; suggest a search instead.
-Shape of every reply: {"answer": "plain text, short paragraphs, may use - lists", "needs_research": "a search worth running, or empty"}`;
-  const d = await askJSON({ system, messages: [...history.map((m) => ({ role: m.role, content: m.role === 'assistant' ? JSON.stringify({ answer: m.content, needs_research: '' }) : m.content })), { role: 'user', content: text.trim() }] });
-  const answer = cleanCitations(str(d.answer), projectNums(p.id));
+Answer from this evidence and mark sources as [S#]. General methods and concepts may be explained from your own knowledge, but say that they are general knowledge. Any market figure or study not listed above must be reported as not found.
+When the user objects or wants a direction, weigh it against the evidence and the brief before you answer: say whether it holds, the strongest reason for and against it, whether a student project can really do it, the main risk, and a better alternative if there is one. Evidence about another group, area or period is weak support.
+stance: agree, partly (holds only under conditions, or evidence is thin), disagree, or none when the user only asked a question.
+conclusion: rewrite the current conclusion in full only when it should change: the user showed a real flaw, or chose a direction. If you disagree with their direction, object first and leave the conclusion unchanged; if they still want it after your objection, respect it and state the unproven part inside the conclusion. Otherwise leave it empty.
+search: only when an answer needs evidence that is not above. mode is more, deep or compare.
+Shape of every reply: {"answer": "plain text, short paragraphs, may use - lists", "stance": "agree|partly|disagree|none", "conclusion": "", "search": {"mode": "more", "focus": "what to look for, or empty"}}`;
+  const past = (m) => { const x = messageMeta(m); return JSON.stringify({ answer: m.content, stance: x?.stance || 'none', conclusion: x?.conclusion || '', search: x?.search || { mode: 'more', focus: '' } }); };
+  const d = await askJSON({ system, messages: [...history.map((m) => ({ role: m.role, content: m.role === 'assistant' ? past(m) : m.content })), { role: 'user', content: ask }] });
+  const nums = projectNums(p.id), answer = cleanCitations(str(d.answer), nums).trim();
   if (!answer) fail('ai_format', 'Empty answer');
-  const next = str(d.needs_research).trim(), mark = p.lang === 'en' ? 'Worth searching next' : 'ควรค้นเพิ่ม';
-  const reply = next ? `${answer}\n\n${mark}: ${next}` : answer;
-  sql('INSERT INTO messages(project_id,n,role,content,created_at) VALUES(?,?,?,?,?)', p.id, st.n, 'user', text.trim(), now());
-  sql('INSERT INTO messages(project_id,n,role,content,created_at) VALUES(?,?,?,?,?)', p.id, st.n, 'assistant', reply, now());
-  return reply;
-}
-
-/** Which topics of a flagged stage does an earlier change really touch? */
-export async function impact(pid, n) {
-  const p = loadProject(pid), st = loadStage(pid, n);
-  if (!st.review.length) fail('invalid', 'This stage is not flagged');
-  const d = await askJSON({
-    system: RULES(p.lang),
-    prompt: `${head(p, n)}
-An earlier part of the project changed after this stage was done:
-<data name="changes">\n${st.review.map((r) => `${r.from === 0 ? 'Project brief' : `Stage ${r.from}`}\nBefore: ${clip(r.before, 1500)}\nAfter: ${clip(r.after, 1500)}`).join('\n\n')}\n</data>
-<data name="stage_evidence">\n${evidence(p.id, st.n, 200).text}\n</data>
-For each topic of this stage say whether it must be redone, only checked, or still holds.
-Topics: ${topicList(st, p.lang).join('; ')}
-Shape: {"topics": [{"title": "", "action": "redo|check|keep", "reason": ""}], "advice": "what to do first"}`,
+  const focus = str(d.search?.focus).trim().slice(0, 400), changed = now0 ? cleanCitations(str(d.conclusion), nums).trim() : '';
+  const meta = { stance: STANCE.includes(d.stance) ? d.stance : 'none', conclusion: changed && changed !== now0?.text ? changed : '', search: focus ? { mode: ['more', 'deep', 'compare'].includes(d.search.mode) ? d.search.mode : 'more', focus } : null };
+  tx(() => {
+    sql('INSERT INTO messages(project_id,n,role,content,created_at) VALUES(?,?,?,?,?)', p.id, st.n, 'user', ask, now());
+    sql('INSERT INTO messages(project_id,n,role,content,created_at,meta) VALUES(?,?,?,?,?,?)', p.id, st.n, 'assistant', answer, now(), JSON.stringify(meta));
+    if (meta.conclusion) sql('UPDATE stages SET draft=? WHERE project_id=? AND n=?', meta.conclusion, p.id, st.n);
   });
-  const res = { topics: arr(d.topics).map((t) => ({ title: str(t?.title), action: ['redo', 'check', 'keep'].includes(t?.action) ? t.action : 'check', reason: str(t?.reason) })), advice: str(d.advice), at: now() };
-  const review = st.review.map((r, i) => (i === st.review.length - 1 ? { ...r, impact: res } : r));
-  sql('UPDATE stages SET review=? WHERE project_id=? AND n=?', JSON.stringify(review), p.id, st.n);
-  return res;
+  return { reply: answer, ...meta };
 }
 
 export async function evaluate(pid) {
@@ -152,7 +91,7 @@ ${briefText(p)}
 <data name="decisions">\n${decisionsText(p.id)}\n</data>
 <data name="evidence_strength">\n${strength}\n</data>
 Stages without a confirmed conclusion: ${stages.filter((s) => !done.includes(s)).map((s) => s.n).join(', ') || 'none'}
-Judge each of these brief items: ${fields.join(', ')}
+Judge each of these brief items: ${fields.join(', ')}. The question item may also hold limits and conditions (place, budget, course rules): check each of them and name any that is not met.
 Shape: {"items": [{"field": "question", "verdict": "met|partial|not_met|cannot_tell", "reason": "refer to stages by number", "fix": "what to do, or empty"}], "links": "do the nine stages follow logically from one another? name any broken link", "strengths": [""], "weaknesses": [""], "next_steps": ["most important first"]}`,
   });
   const by = new Map(arr(d.items).map((x) => [str(x?.field), x])), V = ['met', 'partial', 'not_met', 'cannot_tell'];

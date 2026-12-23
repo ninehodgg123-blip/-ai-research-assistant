@@ -10,7 +10,6 @@ const list = (a) => (a?.length ? `<ul class="plain">${a.map((x) => `<li>${cited(
 const date = (d) => (d ? new Date(d).toLocaleDateString(getLang() === 'en' ? 'en-GB' : 'th-TH', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 const L = (o) => o[getLang()];
 const BRIEF = ['question', 'objective', 'industry', 'geography', 'consumers', 'materials', 'budget', 'instructor', 'deliverable', 'extra'];
-const SCOPE = ['topic', 'consumers', 'area', 'sources', 'years', 'focus', 'hypothesis'];
 const KEY_LINK = { gemini: 'https://aistudio.google.com/apikey', tavily: 'https://app.tavily.com', openalex: 'https://openalex.org/settings/api-key', semanticscholar: 'https://www.semanticscholar.org/product/api' };
 const NAMES = { gemini: 'Gemini', tavily: 'Tavily', openalex: 'OpenAlex', crossref: 'Crossref', semanticscholar: 'Semantic Scholar', openai_compatible: 'OpenAI-compatible' };
 
@@ -23,7 +22,7 @@ const eyebrow = (s, cls = '') => `<p class="eyebrow ${cls}">${esc(s)}</p>`;
 const help = (k) => `<button type="button" class="qm" data-act="help" data-k="${k}" aria-label="${esc(t('help'))}: ${esc(tr(TERMS[k][0]))}">?</button>`;
 const tr = (pair) => pair[getLang() === 'en' ? 1 : 0];
 
-let meta, settings, project, stage, sources = [], view = {}, busy = null, poll = null, models = [], fault = null, review = null, runFrom = 0;
+let meta, settings, project, stage, sources = [], view = {}, busy = null, poll = null, models = [], fault = null, review = null, runFrom = 0, autoGo = 0;
 // Text typed but not saved yet, keyed by page + field. Kept in this browser, so a refresh or a crash does not lose it.
 let draft = {}; try { draft = JSON.parse(localStorage.getItem('drafts')) || {}; } catch { /* damaged copy */ }
 let draftTimer;
@@ -83,14 +82,13 @@ const footer = () => `<footer class="foot"><div class="shell"><div class="foot-c
   <div class="foot-cols"><div><p class="brand">${MARK}<span>${t('app')}</span></p><p>${t('foot_t')}</p></div><div><h3>${t('foot_app')}</h3><a href="#/guide">${t('guide')}</a><a href="#/settings">${t('settings')}</a><a href="/api/backup.json" download>${t('backup_all')}</a></div><div><h3>${t('foot_src')}</h3><a href="https://openalex.org" target="_blank" rel="noopener">OpenAlex</a><a href="https://www.crossref.org" target="_blank" rel="noopener">Crossref</a><a href="https://tavily.com" target="_blank" rel="noopener">Tavily</a></div></div>
   <p class="foot-l"><span>${t('foot_ver', { v: settings.version })}</span><span>${t('hero_l')}</span></p></div></footer>`;
 function render(first) {
-  const y = scrollY, a = document.activeElement?.dataset?.f, sel = a && document.activeElement.selectionStart, chatOpen = $('.chat')?.classList.contains('open');
+  const y = scrollY, a = document.activeElement?.dataset?.f, sel = a && document.activeElement.selectionStart;
   const pages = { home, guide: guidePage, settings: settingsPage, new: () => briefPage(true), overview: overviewPage, brief: () => briefPage(false), stage: stagePage, library: libraryPage, decisions: decisionsPage, evaluation: evaluationPage, export: exportPage };
   const body = pages[view.page]();
-  $('#app').innerHTML = top() + (view.project ? `<div class="frame ${view.page === 'stage' ? 'with-chat' : ''}">${rail()}<main class="main" id="main" tabindex="-1"><div class="stack">${body}</div></main>${view.page === 'stage' ? chatPanel(chatOpen) : ''}</div>` : view.page === 'home' ? `<main id="main" tabindex="-1">${body}</main>${footer()}` : `<main class="page" id="main" tabindex="-1">${body}</main>`);
+  $('#app').innerHTML = top() + (view.project ? `<div class="frame">${rail()}<main class="main" id="main" tabindex="-1"><div class="stack">${body}</div></main></div>` : view.page === 'home' ? `<main id="main" tabindex="-1">${body}</main>${footer()}` : `<main class="page" id="main" tabindex="-1">${body}</main>`);
   document.title = view.project ? `${project.name} · ${t('app')}` : t('app');
   scrollTo(0, y); reveal(first !== true); heroPicture($('.h-art'));
   if (a) { const el = $(`[data-f="${CSS.escape(a)}"]`); el?.focus({ preventScroll: true }); try { el?.setSelectionRange(sel, sel); } catch { /* not a text field */ } }
-  const m = $('.msgs'); if (m) m.scrollTop = m.scrollHeight;
 }
 
 // ---------- home ----------
@@ -132,17 +130,20 @@ function overviewPage() {
   <section class="stats"><h2>${t('ov_num')}</h2><p>${t('ov_num_t')}</p><dl>${[[`${conf}/9`, 'n_conf'], [project.source_count, 'n_src'], [sum('facts'), 'n_fact'], [sum('open'), 'n_open']].map(([v, k]) => `<div><dd class="num">${v}</dd><dt>${t(k)}</dt></div>`).join('')}</dl></section>`;
 }
 const LONG = ['question', 'objective', 'instructor', 'extra'];
+/** One box for the task and every limit. Fields filled in with an older version stay editable. */
 function briefPage(isNew) {
-  const p = isNew ? { name: '', brief: {}, lang: getLang() } : project;
-  const f = (k) => `<div class="field"><label for="b-${k}">${t(`f_${k}`)}${k === 'industry' ? `<span class="hint">${t('h_industry')}</span>` : ''}</label>${LONG.includes(k) ? area(`brief.${k}`, p.brief[k], `id="b-${k}" ${k === 'question' ? `placeholder="${esc(t('q_ph'))}"` : ''}`) : text(`brief.${k}`, p.brief[k], `id="b-${k}"`)}</div>`;
-  const rest = `${f('objective')}<div class="grid">${['industry', 'geography', 'consumers', 'materials', 'budget', 'deliverable'].map(f).join('')}</div>${f('instructor')}${f('extra')}<div class="field" style="max-width:16rem"><label for="b-lang">${t('f_lang')}</label><select id="b-lang" data-f="lang">${['th', 'en'].map((l) => `<option value="${l}" ${val('lang', p.lang) === l ? 'selected' : ''}>${l === 'th' ? 'ไทย' : 'English'}</option>`).join('')}</select></div>`;
-  return `<div class="stack ${isNew ? 'narrow' : ''}"><div><h1 class="big">${isNew ? t('new_project') : t('brief')} ${help('brief')}</h1><p class="lead">${t(isNew ? 'new_t' : 'brief_t')}</p></div>
-  ${isNew ? '' : reviewCard()}
-  <form class="card stack" data-submit="${isNew ? 'create' : 'save-brief'}"><div class="field"><label for="b-name">${t('f_name')}</label>${text('name', p.name, 'id="b-name" required maxlength="200"')}</div>
-  ${f('question')}${isNew ? `<details data-open="more" ${val('open.more', false) ? 'open' : ''}><summary>${t('more_detail')}</summary><div class="stack" style="margin-top:1rem">${rest}</div></details>` : rest}
-  <div class="row"><button class="btn primary" ${busy ? 'disabled' : ''}>${isNew ? t('create') : t('save')}</button>${isNew ? '' : btn('review', t('review_b'), { dis: !settings.ai.ready })}</div>${wait('review')}</form>
+  const p = isNew ? { name: '', brief: {}, lang: getLang() } : project, old = isNew ? [] : BRIEF.filter((k) => k !== 'question' && p.brief[k]?.trim());
+  const f = (k) => `<div class="field"><label for="b-${k}">${t(`f_${k}`)}</label>${LONG.includes(k) ? area(`brief.${k}`, p.brief[k], `id="b-${k}"`) : text(`brief.${k}`, p.brief[k], `id="b-${k}"`)}</div>`;
+  const ready = settings.ai.ready && settings.keys.tavily.set;
+  return `<div class="stack ${isNew ? 'narrow' : ''}"><div><h1 class="big">${isNew ? t('new_project') : t('brief')} ${help('brief')}</h1><p class="lead">${t(isNew ? 'new_t' : 'brief_t')}</p></div>${isNew ? setupNote() : reviewCard()}
+  <form class="card stack" data-submit="${isNew ? 'create' : 'save-brief'}"><div class="field"><label for="b-question">${t('q_label')}<span class="hint">${t('q_hint')}</span></label>${area('brief.question', p.brief.question, `id="b-question" rows="7" ${isNew ? 'required' : ''} placeholder="${esc(t('q_ph'))}"`)}</div>
+  <div class="field"><label for="b-name">${t(isNew ? 'f_name_opt' : 'f_name')}</label>${text('name', p.name, `id="b-name" maxlength="200" ${isNew ? '' : 'required'}`)}</div>
+  ${old.length ? `<details data-open="more" ${val('open.more', false) ? 'open' : ''}><summary>${t('old_fields')} (${old.length})</summary><div class="stack" style="margin-top:1rem">${old.map(f).join('')}</div></details>` : ''}
+  ${isNew ? '' : `<div class="field" style="max-width:16rem"><label for="b-lang">${t('f_lang')}</label><select id="b-lang" data-f="lang">${['th', 'en'].map((l) => `<option value="${l}" ${val('lang', p.lang) === l ? 'selected' : ''}>${l === 'th' ? 'ไทย' : 'English'}</option>`).join('')}</select></div>`}
+  <div class="row"><button class="btn primary" ${busy ? 'disabled' : ''}>${t(!isNew ? 'save' : ready ? 'create_go' : 'create')}</button>${isNew ? '' : btn('review', t('review_b'), { dis: !settings.ai.ready })}</div>${isNew && ready ? `<p class="sm soft">${costLine()}</p>` : ''}${wait('review')}</form>
   ${isNew ? '' : `<details><summary>${t('del')}</summary><form class="stack" style="margin-top:.8rem;max-width:26rem" data-submit="delete"><label for="del">${t('del_t')}</label>${text('del', '', 'id="del" autocomplete="off"')}<div><button class="btn danger">${t('del')}</button></div></form></details>`}</div>`;
 }
+const costLine = () => { const e = meta.levels[settings.research_level].estimate; return t('cost2', { a: e.ai + 1, t: e.tavily }); };
 const reviewCard = () => (review?.pid !== project.id ? '' : `<section class="card stack"><div class="row"><h2>${t(review.verdict === 'ready' ? 'review_ok' : 'review_im')}</h2></div><p class="read">${esc(review.summary)}</p>${review.issues.length ? `<ul class="plain read">${review.issues.map((x) => `<li><b>${t(`f_${x.field}`)}:</b> ${esc(x.problem)} ${esc(x.suggestion)}</li>`).join('')}</ul>` : ''}${review.sharper_question ? `<div class="note"><b>${t('review_sharp')}</b><p class="read">${esc(review.sharper_question)}</p><p>${btn('use-question', t('use_this'), { cls: 'small' })}</p></div>` : ''}</section>`);
 
 // ---------- one stage ----------
@@ -150,58 +151,31 @@ const badge = (g) => `<span class="grade ${g || 'none'}" title="${t('grade')}">$
 const readLevel = (s) => t(`r_${s.read_level}`, { p: s.total_chars ? Math.max(1, Math.round((100 * s.read_chars) / s.total_chars)) : '' });
 const srcRow = (s) => `<div class="src">${badge(s.assessment?.grade)}<div><button class="link t" data-act="source" data-num="${s.num}">${esc(s.title)}</button><p class="sm soft"><b class="num">S${s.num}</b> · ${esc([s.authors?.slice(0, 3).join(', ') + (s.authors?.length > 3 ? ' et al.' : ''), s.year || t('unknown_year'), s.venue].filter(Boolean).join(' · '))}</p><p class="sm"><span class="tag">${t(`t_${s.type || 'web'}`)}</span> <span class="tag">${readLevel(s)}</span></p>${s.assessment?.limitations ? `<p class="sm soft">${t('limits_of')}: ${esc(s.assessment.limitations)}</p>` : ''}</div></div>`;
 const running = () => stage?.last_run?.status === 'running';
-const chosen = () => project.decisions.some((d) => d.n === view.n && d.kind === 'scope');
-function stepNow() {
-  const st = stage;
-  if (running()) return 1;
-  if (st.status === 'confirmed') return 5;
-  if (!st.result) return st.conclusion ? 4 : 0;
-  if (chosen()) return 4;
-  return st.assessments.length ? 3 : 2;
-}
-function stepper() {
-  const now = stepNow(), to = ['scope', stage.result || running() ? 'progress' : 'scope', stage.result ? 'result' : 'scope', 'choice', 'conclude'], hint = stage.status === 'needs_review' ? 6 : now;
-  return `<nav class="steps" aria-label="${t('ov_next')}"><ol>${to.map((x, i) => `<li><button data-act="goto" data-to="${i === 1 && stage.result ? 'result' : x}" class="${i < now ? 'done' : i === now ? 'on' : ''}" ${i === now ? 'aria-current="step"' : ''}><i>${i < now ? I.check : i + 1}</i>${t(`s${i + 1}`)}</button></li>`).join('')}</ol><p><b>${t('ov_next')}:</b> ${t(`d${hint}`)}</p></nav>`;
-}
 function contextBox() {
   const rows = project.stages.filter((s) => s.n < view.n && s.conclusion);
   return `<details class="ctx" data-open="ctx" ${val('open.ctx', false) ? 'open' : ''}><summary>${t('ctx')} (${rows.length + 1})</summary><p class="sm soft">${t('ctx_t')}</p><dl><div><dt><a href="#/p/${project.id}/brief">${t('brief')}</a></dt><dd>${esc(project.brief.question || project.brief.objective || t('ov_noq'))}</dd></div>${rows.map((s) => `<div><dt><a href="#/p/${project.id}/stage/${s.n}">${s.n}. ${esc(L(meta.stages[s.n - 1].title))}</a>${s.status === 'needs_review' ? ` <span class="tag needs_review">${t('st_needs_review')}</span>` : ''}</dt><dd>${esc(s.conclusion.slice(0, 260))}${s.conclusion.length > 260 ? '…' : ''}</dd></div>`).join('') || `<p class="sm soft">${t('ctx_none')}</p>`}</dl></details>`;
 }
-const followCost = (l) => ({ a: 2 + Math.ceil(((l.web + l.academic) * l.perQuery) / 10) + (l.verify ? 1 : 0), t: l.web * (l.depth === 'advanced' ? 2 : 1) + (l.fullText ? 1 : 0) });
-function scopeBox(st, r, plan, on) {
-  const S = meta.stages[view.n - 1], g = st.settings, lv = val('set.level', g.level), geo = val('set.geo', g.geo), types = val('set.types', g.source_types), est = meta.levels[lv].estimate;
-  const fld = (k) => `<div class="field"><label for="s-${k}">${t(`s_${k}`)}${k === 'hypothesis' ? ` ${help('hypothesis')}` : ''}</label>${area(`scope.${k}`, st.scope[k], `id="s-${k}" rows="2" class="short"`)}</div>`;
-  return `<section class="card" id="scope"><details data-open="scope" ${val('open.scope', !r && !on) ? 'open' : ''}><summary class="sum"><h2>${t('scope')} ${help('scope')}</h2></summary><div class="stack in">
-    <div><div class="sec-head"><h3>${t('topics')}</h3>${btn('topics', t('suggest'), { cls: 'small', dis: !settings.ai.ready })}</div>${wait('topics')}
-    <div class="chips">${S.topics.map((x) => `<span class="chip">${esc(L(x))}</span>`).join('')}${st.topics.map((x, i) => `<label class="chip pick" title="${esc(x.why)}"><input type="checkbox" data-topic="${i}" ${x.on !== false ? 'checked' : ''}>${esc(x.title)}</label>`).join('')}</div>
-    <form class="row" data-submit="add-topic" style="margin-top:.6rem"><div style="flex:1;min-width:12rem">${text('newtopic', '', `aria-label="${t('add_topic')}" placeholder="${t('add_topic')}"`)}</div><button class="btn">${t('add')}</button></form></div>
-    <div><p class="soft sm" style="margin-bottom:.6rem">${t('scope_t')}</p><div class="grid">${['topic', 'consumers'].map(fld).join('')}
-    <div class="field"><label for="geo">${t('geo')}</label><select id="geo" data-f="set.geo">${meta.geo.map((x) => `<option value="${x}" ${geo === x ? 'selected' : ''}>${t(`g_${x}`)}</option>`).join('')}</select></div>
-    ${geo === 'custom' || geo === 'compare' ? `<div class="field"><label for="countries">${t('countries')}</label>${text('set.countries', g.countries, `id="countries" placeholder="${t('h_countries')}"`)}</div>` : ''}</div></div>
-    <fieldset><legend>${t('level')} ${help('level')}</legend><div class="levels">${Object.entries(meta.levels).map(([k, l]) => `<label class="level"><input type="radio" name="level" data-f="set.level" value="${k}" ${lv === k ? 'checked' : ''}><b>${t(`l_${k}`)}</b><span class="sm">${t('l_line', { r: l.rounds, m: l.maxSources })}</span><span class="sm soft">${[l.fullText ? t('l_full', { n: l.fullText }) : '', l.verify ? t('l_verify') : '', t('cost2', { a: l.estimate.ai + 1, t: l.estimate.tavily })].filter(Boolean).join('<br>')}</span></label>`).join('')}</div></fieldset>
-    <details data-open="opt" ${val('open.opt', false) ? 'open' : ''}><summary>${t('opt')}</summary><div class="stack" style="margin-top:1rem"><div class="grid">${['area', 'focus', 'hypothesis', 'sources', 'years'].map(fld).join('')}<div class="field"><label for="prefer">${t('prefer')}</label>${text('set.prefer', g.prefer, `id="prefer" placeholder="${t('h_prefer')}"`)}</div>
-    <div class="field"><label for="from">${t('from')}</label><input type="number" id="from" data-f="set.from" min="1900" max="2100" value="${esc(val('set.from', g.from))}"></div><div class="field"><label for="to">${t('to')}</label><input type="number" id="to" data-f="set.to" min="1900" max="2100" value="${esc(val('set.to', g.to))}"></div></div>
-    <fieldset><legend>${t('types')}</legend><div class="chips">${meta.source_types.map((x) => `<label class="chip pick"><input type="checkbox" data-type="${x}" ${types.includes(x) ? 'checked' : ''}>${t(`t_${x}`)}</label>`).join('')}</div></fieldset></div></details>
-    <div class="act"><div class="row">${btn('go', r ? t('go_again') : t('go'), { cls: 'primary', dis: !settings.ai.ready || on })}${btn('plan', plan ? t('replan') : t('peek'), { dis: !settings.ai.ready || on })}${btn('save-scope', t('save'), { cls: 'ghost' })}</div><p class="sm soft">${t('go_t')} ${t('cost2', { a: est.ai + 1, t: est.tavily })}</p>${wait('plan')}</div></div></details></section>`;
+function startBox(st) {
+  if (st.result || running()) return '';
+  const q = project.brief.question || project.brief.objective;
+  return `<section class="card stack" id="start"><div><h2>${t('start_h')}</h2><p class="soft">${t('start_t')}</p></div>${q ? `<p class="read"><b>${t('brief')}:</b> ${esc(q.slice(0, 400))}</p>` : `<p class="note warn">${t('ov_noq')}</p>`}<div class="row">${btn('go', t('go'), { cls: 'primary', dis: !settings.ai.ready })}<a class="btn ghost" href="#/p/${project.id}/brief">${t('edit_brief')}</a></div><p class="sm soft">${costLine()}</p></section>`;
 }
-function planBox(st, r, plan) {
-  const est = plan.mode && plan.mode !== 'new' ? followCost(meta.levels[st.settings.level]) : { a: meta.levels[st.settings.level].estimate.ai, t: meta.levels[st.settings.level].estimate.tavily };
-  return `<section class="card" id="plan"><details data-open="plan" ${val('open.plan', !r || plan.created_at > r.at) ? 'open' : ''}><summary class="sum"><h2>${t('plan')}</h2></summary><div class="stack in">${plan.focus ? `<p class="note">${esc(t('plan_follow', { f: plan.focus }))}</p>` : ''}<p class="read">${esc(plan.goal)}</p>${plan.questions?.length ? list(plan.questions) : ''}${plan.scope_warning ? `<p class="note warn">${esc(plan.scope_warning)}</p>` : ''}
-    <p class="sm soft">${t('plan_t')}</p><div>${plan.queries.map((q, i) => `<div class="q"><input type="text" aria-label="${t('plan')} ${i + 1}" data-q="${i}" value="${esc(q.q)}"><button type="button" class="btn" data-act="rmq" data-i="${i}">${t('remove')}</button><span class="hint"><span class="tag">${t(`ch_${q.channel}`)}</span> <span class="tag">${q.lang === 'en' ? 'EN' : 'TH'}</span> ${esc(q.why)}</span></div>`).join('')}</div>
-    <div class="row">${['web', 'academic'].map((c) => btn('addq', `${t('add_q')}: ${t(`ch_${c}`)}`, { cls: 'small', attrs: `data-ch="${c}"` })).join('')}</div>
-    <div class="row between"><p class="sm soft">${t('cost2', est)}</p>${btn('run', t('start'), { cls: 'primary', dis: !settings.ai.ready || !plan.queries.length })}</div></div></details></section>`;
+/** Entries from versions that asked for a scope and a choice in every stage. Kept readable, no longer asked for. */
+function oldEntries(st) {
+  const rows = [...Object.values(st.scope).filter((x) => x?.trim()), ...st.topics.map((x) => x.title)];
+  return rows.length + st.assessments.length ? `<details><summary>${t('old_h')}</summary><div class="stack" style="margin-top:.8rem">${rows.length ? `<div><p class="sm soft">${t('old_t')}</p><ul class="plain">${rows.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}${st.assessments.map(assessment).join('<hr>')}</div></details>` : '';
 }
 function stagePage() {
-  const S = meta.stages[view.n - 1], st = stage, r = st.result, on = running(), plan = val('plan', st.plan);
+  const S = meta.stages[view.n - 1], st = stage, r = st.result, on = running();
   const open = project.stages.filter((x) => S.deps.includes(x.n) && !x.conclusion).map((x) => x.n);
   return `<header class="stack tight">${eyebrow(`${t('stage', { n: S.n })} · ${t(`st_${st.status}`)}`)}<h1 class="big">${esc(L(S.title))}</h1><p class="lead">${esc(L(S.purpose))}</p><details><summary>${t('why')}</summary><p class="read note" style="margin-top:.5rem">${esc(L(S.why))}</p></details></header>
-  ${stepper()}${st.review.length ? reviewBox(st) : ''}${setupNote()}
+  ${st.review.length ? reviewBox(st) : ''}${setupNote()}
   ${open.length ? `<p class="note">${t('prev_open', { l: open.map((n) => `${n}. ${L(meta.stages[n - 1].title)}`).join(', ') })}</p>` : ''}
-  ${contextBox()}<div id="progress">${progress()}</div>
-  ${scopeBox(st, r, plan, on)}${plan && !on ? planBox(st, r, plan) : ''}
-  ${r ? resultBox(r) + (on ? '' : followBox(r)) : ''}
-  ${choiceBox(st, r)}${concludeBox(st, r)}
-  ${st.history.length ? `<details><summary>${t('history')} (${st.history.length})</summary><div class="scroll card" style="margin-top:.6rem"><table><tbody>${st.history.map((h) => `<tr><td style="white-space:nowrap">${date(h.created_at)}</td><td>${esc(NAMES[h.provider])}</td><td>${esc(h.query)}</td><td class="num">${h.error ? esc(errText({ code: h.error, provider: h.provider })) : h.results}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`;
+  <div id="progress">${progress()}</div>${startBox(st)}
+  ${r ? resultBox(r) : ''}${st.working && !on ? talkBox(st) + nextBox(st) : ''}
+  ${contextBox()}${oldEntries(st)}
+  ${st.history.length ? `<details><summary>${t('history')} (${st.history.length})</summary><div class="scroll card" style="margin-top:.6rem"><table><tbody>${st.history.map((h) => `<tr><td style="white-space:nowrap">${date(h.created_at)}</td><td>${esc(NAMES[h.provider])}</td><td>${esc(h.query)}</td><td class="num">${h.error ? esc(errText({ code: h.error, provider: h.provider })) : h.results}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+  ${st.working && !on ? `<div class="bar2"><button class="btn" data-act="goto" data-to="talk">${t('talk_b')}</button>${nextBtn()}</div>` : ''}`;
 }
 function logLine(x) {
   if (x.code === 'provider_stopped') return t('lg_provider_stopped', { provider: NAMES[x.provider], why: errText({ code: x.reason, provider: x.provider, resets: x.resets }) });
@@ -232,24 +206,23 @@ function progress() {
   return `<section class="card stack"><h2>${t('last_failed')}</h2><div class="note bad">${errBody(l.error || { code: l.status })}</div>${l.saved ? `<div>${btn('resume', t('resume', { n: l.saved }), { cls: 'primary', dis: !settings.ai.ready })}</div>` : ''}${log}</section>`;
 }
 function reviewBox(st) {
-  const last = st.review.at(-1), im = last?.impact;
   return `<section class="note warn stack"><h2>${t('review')}</h2>${st.review.map((r) => `<div><b>${esc(t('rv_changed', { w: r.from === 0 ? t('brief') : `${t('stage', { n: r.from })} ${L(meta.stages[r.from - 1].title)}` }))}</b> (${t(`rv_${r.how}`)}, ${date(r.at)})<details><summary>${t('before')} / ${t('after')}</summary><blockquote><b>${t('before')}:</b> ${esc(r.before)}</blockquote><blockquote><b>${t('after')}:</b> ${esc(r.after)}</blockquote></details></div>`).join('')}
-  ${im ? `<div class="scroll"><table>${im.topics.map((x) => `<tr><td><span class="tag ${x.action}">${t(`i_${x.action}`)}</span></td><td>${esc(x.title)}</td><td>${esc(x.reason)}</td></tr>`).join('')}</table></div><p>${esc(im.advice)}</p>` : `<div>${btn('impact', t('impact'), { dis: !settings.ai.ready })}</div>${wait('impact')}`}</section>`;
+  <p>${t('review_do')}</p>${st.result ? `<div>${btn('go', t('go_again'), { dis: !settings.ai.ready || running() })}</div>` : ''}</section>`;
 }
 const evidenceRow = (e) => { const s = stage.sources.find((x) => x.num === e.source); return `<blockquote>${e.quote ? `“${esc(e.quote)}”${e.quote_ok ? '' : `<br><span class="flag">${t('quote_bad')}</span>`}` : ''}${s ? `<footer>${badge(s.assessment?.grade)}<span><button class="link" data-act="source" data-num="${s.num}">${esc(s.title)}</button><br>${s.year || t('unknown_year')} · ${t(`t_${s.type || 'web'}`)} · ${readLevel(s)}${s.assessment?.limitations ? `<br>${t('limits_of')}: ${esc(s.assessment.limitations)}` : ''}</span></footer>` : cite(e.source)}</blockquote>`; };
 function finding(f) {
   return `<div class="finding"><div><span class="tag ${f.kind}">${t(`k_${f.kind}`)}</span></div><p class="read">${cited(f.text.replace(/\s*\[S\d+\]/g, ''))} ${[...new Set(f.evidence.map((e) => e.source))].map(cite).join('')}</p>${f.flags.map((x) => `<p class="flag">${t(`fl_${x}`)}${f.note && x.startsWith('second') ? `: ${esc(f.note)}` : ''}</p>`).join('')}
   ${f.evidence.length ? `<details><summary>${t('evidence')}</summary>${f.evidence.map(evidenceRow).join('')}</details>` : ''}</div>`;
 }
-const more = (mode, focus, label) => `<button type="button" class="btn small ghost" data-act="further" data-mode="${mode}" data-focus="${esc(focus)}">${label}</button>`;
+const more = (mode, focus, label) => `<button type="button" class="btn small ghost" data-act="dig" data-mode="${mode}" data-focus="${esc(focus)}" ${busy || running() || !settings.ai.ready ? 'disabled' : ''}>${esc(label)}</button>`;
 const versionPick = () => (stage.versions.length < 2 ? '' : `<label class="ver sm">${t('ver')}<select data-act2="version">${stage.versions.map((v, i) => `<option value="${v.id}" ${v.id === stage.result.run_id ? 'selected' : ''}>${stage.versions.length - i}. ${v.mode === 'new' ? t('v_new') : `${t(`m_${v.mode}`)}: ${esc(v.focus.slice(0, 40))}`} · ${date(v.finished_at)}</option>`).join('')}</select></label>`);
 function resultBox(r) {
   const c = r.coverage, used = stage.sources.filter((s) => !s.excluded), out = stage.sources.filter((s) => s.excluded), kf = val('kf', '');
   const cov = `<p class="sm soft">${t('cov', { u: c.used, f: c.found, ...c.read })}${c.excluded_type + c.excluded_irrelevant ? `<br>${t('cov_ex', { t: c.excluded_type, i: c.excluded_irrelevant })}` : ''}<br>${date(r.at)} · ${t(`l_${r.level}`)} · ${esc(c.model)}</p>${c.stopped.length ? `<p class="note warn">${t('stopped', { l: c.stopped.map((s) => errText({ code: s.reason, provider: s.provider })).join(' · ') })}</p>` : ''}`;
   const srcs = `${used.length ? `<details data-open="src" ${val('open.src', false) ? 'open' : ''}><summary>${t('src_used')} (${used.length})</summary>${used.map(srcRow).join('')}</details>` : ''}${out.length ? `<details><summary>${t('src_out')} (${out.length})</summary>${out.map(srcRow).join('')}</details>` : ''}`;
-  if (r.insufficient) { const g = stage.settings; return `<section class="card stack" id="result"><div class="row between"><h2>${t('insufficient')}</h2>${versionPick()}</div><p class="read">${t('insufficient_t')}</p><div class="note"><b>${t('ins_h')}</b><ul class="plain">${[(g.from || g.to) && 'ins_years', g.source_types.length < meta.source_types.length && 'ins_types', g.geo === 'thailand' && 'ins_geo', g.level !== 'deep' && 'ins_level', 'ins_primary'].filter(Boolean).map((k) => `<li>${t(k)}</li>`).join('')}</ul></div>${cov}${srcs}</section>`; }
+  if (r.insufficient) { const g = stage.settings; return `<section class="card stack" id="result"><div class="row between"><h2>${t('insufficient')}</h2>${versionPick()}</div><p class="read">${t('insufficient_t')}</p><div class="note"><b>${t('ins_h')}</b><ul class="plain">${[(g.from || g.to) && 'ins_years', g.source_types.length < meta.source_types.length && 'ins_types', g.geo === 'thailand' && 'ins_geo', r.level !== 'deep' && 'ins_level', 'ins_primary'].filter(Boolean).map((k) => `<li>${t(k)}</li>`).join('')}</ul></div>${cov}${srcs}</section>`; }
   const all = r.topics.flatMap((x) => x.findings), n = (k) => all.filter((f) => f.kind === k).length;
-  return `<section class="card stack" id="result"><div class="row between"><h2>${t('result')}</h2>${versionPick()}</div>${stage.status === 'confirmed' && r.at > stage.confirmed_at ? `<p class="note warn">${t('newer')}</p>` : ''}
+  return `<section class="card stack" id="result"><div class="row between"><h2>${t('result')}</h2>${versionPick()}</div>
   ${r.focus ? `<div class="note"><h3>${t('fa_h')}</h3><p class="sm soft">${t(`m_${r.focus.mode}`)}: ${esc(r.focus.text)}</p><p class="read">${cited(r.focus.answer)}</p>${r.focus.enough ? '' : `<p class="flag">${t('fa_no')}</p>`}</div>` : ''}
   <p class="read sumup">${cited(r.summary)}</p>${cov}${r.second_check ? `<p class="sm">${r.second_check.error ? t('second_fail') : t('second_ok', r.second_check)}</p>` : ''}
   <div class="filter" role="group" aria-label="${t('show')}"><button data-act="kind" data-k="" aria-pressed="${!kf}">${t('all')} ${all.length}</button>${['fact', 'inference', 'hypothesis', 'unverified'].filter(n).map((k) => `<button data-act="kind" data-k="${k}" aria-pressed="${kf === k}"><i class="${k}"></i>${t(`k_${k}`)} ${n(k)}</button>`).join('')}${help('kinds')}</div>
@@ -257,40 +230,29 @@ function resultBox(r) {
   ${r.tables.map((x) => `<div><h3>${esc(x.title)}</h3><div class="scroll"><table class="data"><thead><tr>${x.columns.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${x.rows.map((row) => `<tr>${x.columns.map((_, i) => `<td>${cited(row[i] ?? '–')}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`).join('')}
   ${r.conflicts.length ? `<div><h3>${t('conflicts')}</h3>${r.conflicts.map((x) => `<div class="finding"><p class="read"><b>${esc(x.issue)}</b> ${x.sources.map(cite).join('')}</p><p class="read">${cited(x.explanation)}</p></div>`).join('')}</div>` : ''}
   ${r.gaps.length ? `<div><h3>${t('gaps')}</h3><ul class="gaps">${r.gaps.map((g) => `<li><span class="read">${cited(g)}</span>${more('more', g, t('find_more'))}</li>`).join('')}</ul></div>` : ''}
+  ${r.options?.length ? `<details data-open="options" ${val('open.options', true) ? 'open' : ''}><summary>${t('options')} (${r.options.length})</summary><p class="read" style="margin:.7rem 0"><b>${t('recommended')}: ${esc(r.recommendation.option)}</b> (${t('confidence')} ${t(`c_${r.recommendation.confidence}`)}) ${cited(r.recommendation.reason)}</p><div class="grid">${r.options.map((o) => `<div class="option ${o.name === r.recommendation.option ? 'pick' : ''}"><h3>${esc(o.name)}</h3><p>${cited(o.description)}</p><div><b>${t('pros')}</b>${list(o.pros)}</div><div><b>${t('cons')}</b>${list(o.cons)}</div><p class="sm"><b>${t('fit')}:</b> ${cited(o.brief_fit)} ${o.sources.map(cite).join('')}</p></div>`).join('')}</div></details>` : ''}
   ${r.lesson.concept ? `<div class="note"><h3>${t('lesson')}: ${esc(r.lesson.concept)}</h3><p class="read">${esc(r.lesson.explanation)}</p>${r.lesson.check_question ? `<p class="read"><b>${t('check_q')}:</b> ${esc(r.lesson.check_question)}</p>` : ''}</div>` : ''}${srcs}</section>`;
-}
-function followBox() {
-  const m = val('fu.mode', 'more');
-  return `<section class="card stack" id="further"><div><h2>${t('fu')}</h2><p class="soft">${t('fu_t')}</p></div><div class="seg" role="group" aria-label="${t('fu')}">${['more', 'deep', 'compare'].map((k) => `<button data-act="mode" data-k="${k}" aria-pressed="${m === k}">${t(`m_${k}`)}</button>`).join('')}</div>
-  <label class="field"><span>${t(`fq_${m}`)}</span>${area('fu.focus', '', 'class="short" maxlength="400"')}</label><div class="row">${btn('follow', t('fu_go'), { cls: 'primary', dis: !settings.ai.ready })}<span class="sm soft">${t('cost2', followCost(meta.levels[stage.settings.level]))}</span></div></section>`;
 }
 function assessment(a) {
   const r = a.result, ev = (l) => (l.length ? `<ul class="plain">${l.map((x) => `<li>${cited(x.text.replace(/\s*\[S\d+\]/g, ''))} ${x.sources.map(cite).join('')}</li>`).join('')}</ul>` : `<p class="soft">${t('none')}</p>`), item = (k, h) => `<div><h3>${t(k)}</h3>${h}</div>`;
   return `<div class="stack read"><p><b>${t('your_choice')}:</b> ${esc(a.proposal)}</p><div class="note ${{ support: 'good', disagree: 'bad' }[r.stance] || 'warn'}"><p><span class="tag ${r.stance}">${t(`sn_${r.stance}`)}</span> ${help('advisor')}</p><p class="say">${cited(r.advice)}</p><p>${cited(r.advice_reason)}</p>${r.had_research ? '' : `<p class="sm">${t('a_noresearch')}</p>`}</div>
   <div class="grid">${item('a_brief', `<p><span class="tag ${r.brief_fit.verdict}">${t(`b_${r.brief_fit.verdict}`)}</span> ${cited(r.brief_fit.reason)}</p>`)}${r.feasibility ? item('a_feas', `<p><span class="tag f_${r.feasibility.level}">${t(`fe_${r.feasibility.level}`)}</span> ${cited(r.feasibility.reason)}</p>`) : ''}${item('pros', list(r.pros))}${item('a_cons', list(r.cons))}${item('a_supporting', ev(r.supporting))}${item('a_contradicting', ev(r.contradicting))}</div>
-  ${r.risks?.length ? item('a_risks', `<ul class="plain">${r.risks.map((x) => `<li><b>${cited(x.risk)}</b> ${cited(x.response)}</li>`).join('')}</ul>`) : ''}<div class="grid">${item('a_alt', r.alternatives.length ? `<ul class="plain">${r.alternatives.map((x) => `<li><b>${esc(x.name)}</b> ${cited(x.why)}</li>`).join('')}</ul>` : `<p class="soft">${t('none')}</p>`)}${item('a_more', r.more_research.length ? `<ul class="gaps">${r.more_research.map((g) => `<li><span>${cited(g)}</span>${stage.result ? more('more', g, t('find_more')) : ''}</li>`).join('')}</ul>` : `<p class="soft">${t('none')}</p>`)}</div>${item('a_meaning', `<p>${cited(r.meaning)}</p>`)}${r.lesson ? `<p class="note"><b>${t('lesson')}:</b> ${esc(r.lesson)}</p>` : ''}</div>`;
+  ${r.risks?.length ? item('a_risks', `<ul class="plain">${r.risks.map((x) => `<li><b>${cited(x.risk)}</b> ${cited(x.response)}</li>`).join('')}</ul>`) : ''}<div class="grid">${item('a_alt', r.alternatives.length ? `<ul class="plain">${r.alternatives.map((x) => `<li><b>${esc(x.name)}</b> ${cited(x.why)}</li>`).join('')}</ul>` : `<p class="soft">${t('none')}</p>`)}${item('a_more', r.more_research.length ? `<ul class="gaps">${r.more_research.map((g) => `<li><span>${cited(g)}</span></li>`).join('')}</ul>` : `<p class="soft">${t('none')}</p>`)}</div>${item('a_meaning', `<p>${cited(r.meaning)}</p>`)}${r.lesson ? `<p class="note"><b>${t('lesson')}:</b> ${esc(r.lesson)}</p>` : ''}</div>`;
 }
-const checkOf = () => { const c = val('c.text', stage.conclusion).trim(); return c && stage.assessments.find((a) => a.proposal.trim() === c); };
-function choiceBox(st, r) {
-  const chk = checkOf(), l = st.assessments.filter((x) => x !== chk), a = l[0], rec = r?.recommendation;
-  return `<section class="card stack" id="choice">${r?.options?.length ? `<h2>${t('options')}</h2><p class="read"><b>${t('recommended')}: ${esc(rec.option)}</b> (${t('confidence')} ${t(`c_${rec.confidence}`)}) ${cited(rec.reason)}</p><div class="grid">${r.options.map((o, i) => `<div class="option ${o.name === rec.option ? 'pick' : ''}"><h3>${esc(o.name)}</h3><p>${cited(o.description)}</p><div><b>${t('pros')}</b>${list(o.pros)}</div><div><b>${t('cons')}</b>${list(o.cons)}</div><p class="sm"><b>${t('fit')}:</b> ${cited(o.brief_fit)} ${o.sources.map(cite).join('')}</p><div>${btn('use-option', t('use_option'), { cls: 'small', attrs: `data-i="${i}"`, dis: !settings.ai.ready })}</div></div>`).join('')}</div>` : ''}
-  <div><h2>${t('assess')}</h2><p class="soft">${t('assess_t')}</p></div><label class="field"><span>${t('your_choice')}</span>${area('proposal', '', 'class="short"')}</label><div>${btn('assess', t('assess_b'), { cls: 'primary', dis: !settings.ai.ready })}</div>${wait('assess')}
-  ${a ? `<div id="advice">${assessment(a)}</div><form class="stack decide" data-submit="decide"><div><h3>${t('decide')}</h3><p class="sm">${t('decide_t')}</p></div><label class="field"><span>${t('d_choice')}</span>${area('d.choice', a.proposal, 'required class="short"')}</label><label class="field"><span>${t('d_reason')}</span>${area('d.reason', '', 'required class="short"')}</label><div><button class="btn light">${t('decide')}</button></div></form>` : ''}
-  ${l.length > 1 ? `<details><summary>${t('older')} (${l.length - 1})</summary><div class="stack">${l.slice(1).map(assessment).join('<hr>')}</div></details>` : ''}</section>`;
+/** The one place to object or ask. The AI answers on evidence, may offer a search and may rewrite the conclusion. */
+function talkBox(st) {
+  const tag = { agree: 'support', partly: 'conditional', disagree: 'disagree' };
+  const msg = (m, i) => { const x = m.meta || {}, last = i === st.messages.length - 1; return `<div class="msg ${m.role}">${tag[x.stance] ? `<p><span class="tag ${tag[x.stance]}">${t(`sn_${tag[x.stance]}`)}</span></p>` : ''}<div>${cited(m.content)}</div>${x.conclusion ? `<p class="note good sm">${t('talk_changed')}</p>` : ''}${x.search && last ? `<div class="note sm"><p>${t('talk_search')} <b>${esc(x.search.focus)}</b></p>${more(x.search.mode, x.search.focus, t('talk_search_b'))}</div>` : ''}</div>`; };
+  return `<section class="card stack talk" id="talk"><div><h2>${t('talk_h')} ${help('advisor')}</h2><p class="soft">${t('talk_t')}</p></div>
+  ${st.messages.length ? `<div class="msgs" role="log">${st.messages.map(msg).join('')}</div>` : ''}${busy === 'send' ? `<p class="working" role="status"><span class="spin"></span>${t('w_send')}</p>` : ''}
+  <form class="stack" data-submit="send"><textarea data-f="chat" rows="3" aria-label="${t('talk_h')}" placeholder="${esc(t('talk_ph'))}">${esc(val('chat'))}</textarea><div><button class="btn" ${busy || !settings.ai.ready ? 'disabled' : ''}>${t('send')}</button></div></form></section>`;
 }
-function concludeBox(st, r) {
-  const c = val('c.text', st.conclusion), same = st.conclusion && c.trim() === st.conclusion && val('c.next', st.next_scope).trim() === st.next_scope, chk = checkOf();
-  return `<section class="card" id="conclude"><form class="stack" data-submit="confirm"><div><h2>${t('conclude')} ${help('conclusion')}</h2><p class="soft">${t('conclude_t')}</p></div>
-  <div class="field"><div class="row between"><label for="c-text">${t('c_text')}</label>${r?.conclusion_draft ? `<button type="button" class="link" data-act="draft">${t('c_draft')}</button>` : ''}</div>${area('c.text', st.conclusion, 'id="c-text" required rows="5"')}</div>
-  <p class="note warn" id="nosrc" ${needsSource(c) ? '' : 'hidden'}>${t('num_nosrc')}</p>
-  <div class="field"><label for="c-next">${t('c_next')}</label>${area('c.next', st.next_scope, 'id="c-next" class="short"')}</div><div class="field"><label for="c-reason">${t('c_reason')}</label>${area('c.reason', '', 'id="c-reason" class="short"')}</div>
-  <div class="row"><button class="btn primary" id="confirm-btn" ${busy ? 'disabled' : ''}>${st.status === 'needs_review' && same ? t('reconfirm') : t('confirm')}</button>${btn('challenge', t('concl_check'), { dis: !settings.ai.ready })}</div>${busy === 'challenge' ? `<p class="working" role="status"><span class="spin"></span>${t('w_assess')}</p>` : ''}
-  ${chk ? `<details open><summary>${t('concl_result')}</summary><div style="margin-top:.8rem">${assessment(chk)}</div></details>` : ''}
-  ${st.status === 'confirmed' ? `<div class="row between done"><span>${t('confirmed_at')} ${date(st.confirmed_at)}</span>${pill(`#/p/${project.id}/${view.n < 9 ? `stage/${view.n + 1}` : 'evaluation'}`, view.n < 9 ? t('next_stage') : t('go_eval'), { cls: 'light' })}</div>` : ''}
-  ${view.n === 7 && st.status === 'confirmed' ? `<p class="note"><a href="#/p/${project.id}/stage/6">${t('back_core')}</a></p>` : ''}</form></section>`;
+const nextBtn = () => btn('next', view.n < 9 ? t('next_stage') : t('go_eval'), { cls: 'primary' });
+function nextBox(st) {
+  const after = project.stages[view.n], fresh = after && !after.research && settings.ai.ready && settings.keys.tavily.set;
+  return `<section class="card stack" id="conclude"><div><h2>${t('c_text')} ${help('conclusion')}</h2><p class="soft">${t('conclude_t')}</p></div><p class="read say pre">${cited(st.working.text)}</p>
+  ${view.n === 7 && st.status === 'confirmed' ? `<p class="note"><a href="#/p/${project.id}/stage/6">${t('back_core')}</a></p>` : ''}<div class="row">${nextBtn()}${fresh ? `<span class="sm soft">${t('next_auto')} ${costLine()}</span>` : ''}</div></section>`;
 }
-const needsSource = (c) => !!stage.result && !stage.result.insufficient && /[\d๐-๙]/.test(c.replace(/\[S\d+\]/g, '')) && !/\[S\d+\]/.test(c);
-const chatPanel = (open) => `<aside class="chat ${open ? 'open' : ''}" aria-label="${t('advisor')}"><header class="row between"><div style="flex:1"><h2>${t('advisor')}</h2><p class="sm soft">${t('advisor_t')}</p></div><button class="btn small close" data-act="chat">${t('close')}</button></header><div class="msgs">${stage.messages.length ? stage.messages.map((m) => `<div class="msg ${m.role}">${cited(m.content)}</div>`).join('') : `<p class="soft">${t('chat_empty')}</p>`}${busy === 'send' ? `<div class="row soft"><span class="spin"></span>${t('thinking')}</div>` : ''}</div><form data-submit="send"><textarea data-f="chat" aria-label="${t('ask')}" placeholder="${t('ask')}">${esc(val('chat'))}</textarea><button class="btn primary" ${busy || !settings.ai.ready ? 'disabled' : ''}>${t('send')}</button></form></aside><button class="btn primary chat-btn" data-act="chat">${t('advisor')}</button>`;
 
 function libraryPage() {
   const g = val('lg', ''), ty = val('lt', ''), q = val('lq', '').toLowerCase();
@@ -341,6 +303,7 @@ function settingsPage() {
   <div class="grid"><label class="field"><span>${t('ai_prov')}</span><select data-set="ai_provider"><option value="gemini" ${oc ? '' : 'selected'}>${t('p_gemini')}</option><option value="openai_compatible" ${oc ? 'selected' : ''}>${t('p_oc')}</option></select></label>
   ${oc ? '' : `<label class="field"><span>${t('ai_model')}</span><select data-set="gemini_model">${opts.map((m) => `<option ${m === s.gemini_model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>`}</div>
   ${oc ? `<p class="soft">${t('oc_t')}</p>${s.ai.locked ? `<p class="note warn">${t('e_free_mode')}</p>` : ''}<form class="stack" data-submit="oc"><div class="grid"><label class="field"><span>${t('base_url')}</span>${text('oc_base_url', s.oc_base_url, 'placeholder="http://localhost:11434/v1"')}</label><label class="field"><span>${t('ai_model')}</span>${text('oc_model', s.oc_model)}</label><label class="field"><span>API Key ${s.keys.openai_compatible.set ? `(${t('key_set')})` : ''}</span><input type="password" name="key" autocomplete="off"></label></div><div><button class="btn primary">${t('save')}</button></div></form>` : `<div>${btn('test', t('load_models'), { attrs: 'data-name="gemini"', dis: !s.keys.gemini.set })}</div>`}</section>
+  <section class="card"><fieldset><legend><h2>${t('level')} ${help('level')}</h2></legend><p class="soft" style="margin-bottom:.8rem">${t('level_t')}</p><div class="levels">${Object.entries(meta.levels).map(([k, l]) => `<label class="level"><input type="radio" name="level" data-set="research_level" value="${k}" ${s.research_level === k ? 'checked' : ''}><b>${t(`l_${k}`)}</b><span class="sm">${t('l_line', { r: l.rounds, m: l.maxSources })}</span><span class="sm soft">${[l.fullText ? t('l_full', { n: l.fullText }) : '', l.verify ? t('l_verify') : '', t('cost2', { a: l.estimate.ai + 1, t: l.estimate.tavily })].filter(Boolean).join('<br>')}</span></label>`).join('')}</div></fieldset></section>
   <section class="card"><h2>${t('usage')} ${help('quota')}</h2><p class="soft">${t('usage_t')}</p>${s.usage.filter((u) => u.provider !== 'openai_compatible' || oc).map((u) => { const pc = u.limit ? Math.min(100, (100 * u.used) / u.limit) : 100; return `<div class="log-item"><div class="row between"><h3>${u.label}</h3><span class="num">${t('used', { u: u.used, l: u.limit })}</span></div><div class="bar ${pc >= 90 || u.blocked ? 'hot' : ''}"><i style="width:${pc}%"></i></div><div class="row between"><span class="sm soft">${u.blocked ? `${t('blocked')}. ` : ''}${t(`rs_${u.resets}`)}${reported(u)}</span><label class="row sm" style="font-weight:400">${t('limit')}<input type="number" min="0" style="width:7rem;min-height:34px;padding:.2rem .5rem" data-limit="${u.provider}" value="${u.limit}"></label></div></div>`; }).join('')}</section></div>`;
 }
 
@@ -363,7 +326,7 @@ async function openSource(num) {
 
 // ---------- actions ----------
 const sp = () => `/projects/${view.project}/stages/${view.n}`;
-const goTo = (id) => { const el = document.getElementById(id); if (!el) return; const d = $('details', el); if (d && !d.open && ['scope', 'plan'].includes(id)) { d.open = true; setDraft(`open.${id}`, true); } el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); };
+const goTo = (id) => { const el = document.getElementById(id); if (!el) return; el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); };
 /** Reads the open page's data again. An answer that arrives after the user moved to another page is dropped. */
 async function reload() {
   const v = view, got = await Promise.all([api('GET', `/projects/${v.project}`), v.page === 'stage' ? api('GET', sp()) : null, api('GET', '/settings')]);
@@ -379,16 +342,10 @@ async function work(name, fn) {
   render(); watch();
   return ok;
 }
-async function begin(name, body) {
-  if (await work(name, async () => { await saveScope(); await api('POST', `${sp()}/run`, body()); runFrom = Date.now(); clearDraft('open.scope', 'open.plan', 'plan', ...(name === 'follow' ? ['fu.focus'] : [])); await reload(); })) goTo('progress');
+async function begin(body) {
+  if (await work('go', async () => { await api('POST', `${sp()}/run`, body); runFrom = Date.now(); await reload(); })) goTo('progress');
 }
 function flagged(r) { if (r.flagged?.length) toast(t('flagged_n', { n: r.flagged.length, l: r.flagged.map((f) => f.n).join(', ') })); }
-async function saveScope() {
-  const g = stage.settings, num = (v) => (v === '' || v === null ? null : Number(v));
-  await api('PUT', sp(), { scope: Object.fromEntries(SCOPE.map((k) => [k, val(`scope.${k}`, stage.scope[k])])), settings: { level: val('set.level', g.level), geo: val('set.geo', g.geo), countries: val('set.countries', g.countries), from: num(val('set.from', g.from)), to: num(val('set.to', g.to)), prefer: val('set.prefer', g.prefer), source_types: val('set.types', g.source_types) }, topics: stage.topics });
-  clearDraft(...SCOPE.map((k) => `scope.${k}`), 'set.level', 'set.geo', 'set.countries', 'set.from', 'set.to', 'set.prefer', 'set.types');
-}
-const planDraft = () => structuredClone(val('plan', stage.plan));
 const actions = {
   lang() { setLang(getLang() === 'th' ? 'en' : 'th'); render(); },
   menu: navMenu, 'close-nav': () => $('#nav').close(), 'close-fault': clearFault, skip: (el, e) => { e.preventDefault(); $('#main').focus(); }, goto: (el) => goTo(el.dataset.to),
@@ -396,24 +353,12 @@ const actions = {
   help(el) { const [h, d] = TERMS[el.dataset.k]; $('#drawer').innerHTML = `<div class="in"><div class="row between"><span class="soft">${t('help')}</span><button class="btn small" data-act="close-drawer">${t('close')}</button></div><h2>${esc(tr(h))}</h2><p class="read pre">${esc(tr(d))}</p><p><a href="#/guide">${t('more_guide')}</a></p></div>`; $('#drawer').showModal(); },
   review: () => work('review', async () => { review = null; await saveBrief(); review = { pid: project.id, ...(await api('POST', `/projects/${view.project}/brief-review`)) }; }).then((ok) => ok && scrollTo({ top: 0, behavior: 'smooth' })),
   'use-question'() { setDraft('brief.question', review.sharper_question); render(); $('#b-question')?.focus(); toast(t('review_unsaved')); },
-  kind(el) { setDraft('kf', el.dataset.k); render(); }, mode(el) { setDraft('fu.mode', el.dataset.k); render(); },
-  further(el) { setDraft('fu.mode', el.dataset.mode); setDraft('fu.focus', el.dataset.focus); render(); goTo('further'); $('[data-f="fu.focus"]')?.focus({ preventScroll: true }); },
-  go: () => begin('go', () => ({ mode: 'new' })), follow: () => { if (!val('fu.focus').trim()) return $('[data-f="fu.focus"]')?.focus(); const b = { mode: val('fu.mode', 'more'), focus: val('fu.focus').trim() }; begin('follow', () => b); },
-  challenge: () => { const c = val('c.text', stage.conclusion).trim(); if (!c) return $('#c-text')?.focus(); work('challenge', async () => { if ((await api('POST', `${sp()}/assess`, { proposal: c })).reused) toast(t('reused')); await reload(); }); },
-  chat() { $('.chat').classList.toggle('open'); },
+  kind(el) { setDraft('kf', el.dataset.k); render(); },
+  go: () => begin({ mode: 'new' }), dig: (el) => begin({ mode: el.dataset.mode, focus: el.dataset.focus }),
+  next: () => work('next', async () => { flagged(await api('POST', `${sp()}/accept`)); autoGo = view.n < 9 ? view.n + 1 : 0; location.hash = `#/p/${view.project}/${view.n < 9 ? `stage/${view.n + 1}` : 'evaluation'}`; }),
   source: (el) => openSource(Number(el.dataset.num)).catch(showFault), 'close-drawer': () => $('#drawer').close(),
-  'save-scope': () => work('save-scope', async () => { await saveScope(); await reload(); toast(t('saved')); }),
-  topics: () => work('topics', async () => { await saveScope(); await api('POST', `${sp()}/topics`); await reload(); }),
-  plan: () => work('plan', async () => { await saveScope(); await api('POST', `${sp()}/plan`); clearDraft('plan', 'open.plan'); await reload(); }).then((ok) => ok && goTo('plan')),
-  rmq(el) { const p = planDraft(); p.queries.splice(Number(el.dataset.i), 1); setDraft('plan', p); render(); },
-  addq(el) { const p = planDraft(); p.queries.push({ q: '', channel: el.dataset.ch, lang: 'th', why: '' }); setDraft('plan', p); render(); $(`[data-q="${p.queries.length - 1}"]`)?.focus(); },
-  run: () => { const p = val('plan', stage.plan), queries = p.queries.filter((q) => q.q.trim()); begin('run', () => ({ queries, mode: p.mode, focus: p.focus })); },
   cancel: () => api('POST', `/runs/${stage.last_run.id}/cancel`).catch(showFault),
   resume: () => work('resume', async () => { runFrom = Date.now(); await api('POST', `/runs/${stage.last_run.id}/resume`); await reload(); }),
-  impact: () => work('impact', async () => { await api('POST', `${sp()}/impact`); await reload(); }),
-  'use-option'(el) { const o = stage.result.options[Number(el.dataset.i)]; setDraft('proposal', `${o.name}: ${o.description.replace(/\s*\[S\d+\]/g, '')}`); actions.assess(); },
-  assess: () => { const p = val('proposal'); if (!p.trim()) return $('[data-f="proposal"]')?.focus(); work('assess', async () => { if ((await api('POST', `${sp()}/assess`, { proposal: p })).reused) toast(t('reused')); clearDraft('proposal', 'd.choice', 'd.reason'); await reload(); }).then((ok) => ok && goTo('advice')); },
-  draft() { setDraft('c.text', stage.result.conclusion_draft); if (!val('c.next', stage.next_scope)) setDraft('c.next', stage.result.next_scope); render(); },
   evaluate: () => work('evaluate', async () => { if ((await api('POST', `/projects/${view.project}/evaluate`)).reused) toast(t('reused')); await reload(); }),
   'copy-refs': async () => { try { await navigator.clipboard.writeText($('#refs').innerText); toast(t('copied')); } catch { toast('Ctrl+C'); } },
   test: (el) => work('test', async () => { const r = await api('POST', `/test/${el.dataset.name}`); if (r.models) models = r.models; settings = await api('GET', '/settings'); }),
@@ -421,16 +366,14 @@ const actions = {
   rmkey: (el) => work('rmkey', async () => { settings = await api('PUT', `/keys/${el.dataset.name}`, { value: '' }); }),
 };
 const submits = {
-  create: () => work('create', async () => { const r = await api('POST', '/projects', briefBody({ name: '', brief: {}, lang: getLang() })); clearDraft('name', 'lang', ...BRIEF.map((k) => `brief.${k}`)); location.hash = `#/p/${r.id}/stage/1`; }),
+  create: () => work('create', async () => { const b = briefBody({ name: '', brief: {}, lang: getLang() }); b.name = b.name.trim() || shortName(b.brief.question); const r = await api('POST', '/projects', b); clearDraft('name', 'lang', ...BRIEF.map((k) => `brief.${k}`)); autoGo = 1; location.hash = `#/p/${r.id}/stage/1`; }),
   'save-brief': () => work('save-brief', async () => { const r = await saveBrief(); toast(t('saved')); flagged(r); }),
   delete: () => { if (val('del').trim() !== project.name) return toast(t('del_t')); work('delete', async () => { await api('DELETE', `/projects/${view.project}`); for (const k of Object.keys(draft)) if (k.startsWith(`#/p/${view.project}/`)) delete draft[k]; keepDrafts(); toast(t('deleted')); location.hash = '#/'; }); },
-  'add-topic': () => { const v = val('newtopic').trim(); if (!v) return; work('add-topic', async () => { stage.topics.push({ title: v, why: '', on: true }); await api('PUT', sp(), { topics: stage.topics }); clearDraft('newtopic'); }); },
-  decide: () => work('decide', async () => { const a = stage.assessments[0]; await api('POST', `${sp()}/decisions`, { choice: val('d.choice', a.proposal), reason: val('d.reason'), assessment_id: a.id }); clearDraft('d.choice', 'd.reason'); await reload(); toast(t('saved')); }).then((ok) => ok && goTo('conclude')),
-  confirm: () => work('confirm', async () => { const r = await api('POST', `${sp()}/confirm`, { conclusion: val('c.text', stage.conclusion), next_scope: val('c.next', stage.next_scope), reason: val('c.reason') }); clearDraft('c.text', 'c.next', 'c.reason'); await reload(); toast(t('saved')); flagged(r); }),
-  send: () => { const v = val('chat').trim(); if (!v || busy) return; const old = stage.messages; stage.messages = [...old, { role: 'user', content: v }]; clearDraft('chat'); work('send', async () => { try { await api('POST', `${sp()}/chat`, { text: v }); await reload(); } catch (e) { stage.messages = old; setDraft('chat', v); throw e; } }); },
+  send: () => { const v = val('chat').trim(); if (!v || busy) return; const old = stage.messages; stage.messages = [...old, { role: 'user', content: v }]; clearDraft('chat'); work('send', async () => { try { await api('POST', `${sp()}/chat`, { text: v }); await reload(); } catch (e) { stage.messages = old; setDraft('chat', v); throw e; } }).then((ok) => ok && $('.msg.user:nth-last-child(2)')?.scrollIntoView({ block: 'center' })); $('.talk .working')?.scrollIntoView({ block: 'center' }); },
   key: (f) => { const v = f.elements.key?.value.trim(); if (!v) return; work('key', async () => { settings = await api('PUT', `/keys/${f.dataset.name}`, { value: v }); toast(t('saved')); }); },
   oc: (f) => { const k = f.elements.key.value.trim(); work('oc', async () => { settings = await api('PUT', '/settings', { oc_base_url: val('oc_base_url', settings.oc_base_url), oc_model: val('oc_model', settings.oc_model) }); if (k) settings = await api('PUT', '/keys/openai_compatible', { value: k }); toast(t('saved')); }); },
 };
+const shortName = (q) => { const l = q.trim().split('\n')[0]; return l.length > 60 ? `${l.slice(0, 60)}…` : l; };
 const briefBody = (p) => ({ name: val('name', p.name), lang: val('lang', p.lang), brief: Object.fromEntries(BRIEF.map((k) => [k, val(`brief.${k}`, p.brief[k])])) });
 async function saveBrief() { const r = await api('PUT', `/projects/${view.project}`, briefBody(project)); await reload(); clearDraft('name', 'lang', ...BRIEF.map((k) => `brief.${k}`)); return r; }
 
@@ -440,14 +383,10 @@ document.addEventListener('click', (e) => { const d = e.target.closest('summary'
 document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.dataset?.f === 'chat') submits.send(); });
 document.addEventListener('input', (e) => {
   const el = e.target;
-  if (el.dataset.f) { setDraft(el.dataset.f, el.value); if (['set.level', 'set.geo'].includes(el.dataset.f) || 'live' in el.dataset) render(); }
-  if (el.id === 'c-text') $('#nosrc').hidden = !needsSource(el.value);
-  if (el.dataset.q) { const p = planDraft(); p.queries[Number(el.dataset.q)].q = el.value; setDraft('plan', p); }
-  if (el.dataset.type) { const s = new Set(val('set.types', stage.settings.source_types)); el.checked ? s.add(el.dataset.type) : s.delete(el.dataset.type); setDraft('set.types', [...s]); }
+  if (el.dataset.f) { setDraft(el.dataset.f, el.value); if ('live' in el.dataset) render(); }
 });
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.dataset.topic) { stage.topics[Number(el.dataset.topic)].on = el.checked; api('PUT', sp(), { topics: stage.topics }).catch(showFault); }
   if (el.dataset.set) { const k = el.dataset.set, v = el.type === 'checkbox' ? el.checked : el.value; if (k === 'free_mode' && !v && !confirm(t('free_off'))) { el.checked = true; return; } work('set', async () => { settings = await api('PUT', '/settings', { [k]: v }); }); }
   if (el.dataset.act2 === 'version') work('version', async () => { await api('POST', `${sp()}/use-run`, { run: Number(el.value) }); await reload(); });
   if (el.id === 'restore' && el.files[0]) { const f = el.files[0]; work('restore', async () => { let data; try { data = JSON.parse(await f.text()); } catch { throw { code: 'bad_backup' }; } const r = await api('POST', '/import', data); toast(t('restored_n', { n: r.ids.length })); if (r.ids.length === 1) location.hash = `#/p/${r.ids[0]}`; else projects = await api('GET', '/projects'); }); }
@@ -467,6 +406,11 @@ function watch() {
     if (location.hash === at) watch();
   }, 1500);
 }
+/** After "create" or "next stage" the search starts by itself, unless that stage already has a result or a key is missing. */
+function autoStart() {
+  const n = autoGo; autoGo = 0;
+  if (n && view.page === 'stage' && view.n === n && !stage.result && !running() && !project.running && settings.ai.ready && settings.keys.tavily.set) actions.go();
+}
 async function route() {
   clearTimeout(poll);
   const p = location.hash.slice(2).split('/'), next = p[0] === 'p' ? { page: ['brief', 'stage', ...EXTRA].includes(p[2]) ? p[2] : 'overview', project: Number(p[1]), n: Number(p[3]) || 1 } : { page: ['settings', 'new', 'guide'].includes(p[0]) ? p[0] : 'home' };
@@ -482,7 +426,7 @@ async function route() {
     } else { settings = await api('GET', '/settings'); if (next.page === 'home') projects = await api('GET', '/projects'); if (mine === visit) view = next; }
     if (mine !== visit) return;
     if (view.page === 'home') intro(MARK, t('app'), t('load_t'), t('loading'));
-    render(true); scrollTo(0, 0); watch();
+    render(true); scrollTo(0, 0); watch(); autoStart();
   } catch (e) { if (mine !== visit) return; if (e?.code === 'not_found') { location.hash = '#/'; return; } if (e instanceof Error) console.error(e); $('#app').innerHTML = `<main class="page"><div class="note bad">${errBody(e)}</div></main>`; }
 }
 addEventListener('hashchange', route);

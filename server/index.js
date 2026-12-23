@@ -10,8 +10,8 @@ import { KEY_NAMES, keyStatus, setKey } from './secrets.js';
 import { PROVIDERS, unblock, usage } from './quota.js';
 import { PROVIDERS_AI, aiStatus, activeAI, DEFAULT_GEMINI_MODEL } from './providers/ai.js';
 import { crossref, openalex, tavily } from './providers/search.js';
-import { GEO, LEVELS, SOURCE_TYPES, STAGES, estimate } from './stages.js';
-import { cancelRun, makePlan, resumeRun, startRun } from './research.js';
+import { LEVELS, SOURCE_TYPES, STAGES, estimate } from './stages.js';
+import { cancelRun, researchLevel, resumeRun, startRun } from './research.js';
 import * as P from './project.js';
 import * as A from './advisor.js';
 import * as X from './export.js';
@@ -23,7 +23,7 @@ if (!IS_LOCAL && APP_PASSWORD.length < 12) { console.error('APP_PASSWORD must ha
 
 const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
 const settings = () => ({
-  version: VERSION,
+  version: VERSION, research_level: researchLevel(),
   free_mode: getSetting('free_mode', true), ai: aiStatus(), gemini_model: getSetting('gemini_model', DEFAULT_GEMINI_MODEL), ai_provider: getSetting('ai_provider', 'gemini'),
   oc_base_url: getSetting('oc_base_url', ''), oc_model: getSetting('oc_model', ''), use_semanticscholar: getSetting('use_semanticscholar', false),
   keys: Object.fromEntries(KEY_NAMES.map((k) => [k, keyStatus(k)])), usage: Object.keys(PROVIDERS).map(usage), ephemeral: process.env.EPHEMERAL_DATA === '1',
@@ -34,6 +34,7 @@ function saveSettings(b) {
   if ('ai_provider' in b) setSetting('ai_provider', PROVIDERS_AI[b.ai_provider] ? b.ai_provider : fail('invalid', 'Unknown provider'));
   if ('gemini_model' in b) setSetting('gemini_model', /^[\w.-]{3,80}$/.test(b.gemini_model) ? b.gemini_model : fail('invalid', 'Invalid model name'));
   if ('oc_base_url' in b) setSetting('oc_base_url', !b.oc_base_url || /^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(b.oc_base_url) ? String(b.oc_base_url) : fail('invalid', 'Use https, or http on this computer only'));
+  if ('research_level' in b) setSetting('research_level', LEVELS[b.research_level] ? b.research_level : fail('invalid', 'Unknown level'));
   if ('oc_model' in b) setSetting('oc_model', String(b.oc_model).slice(0, 100));
   if ('use_semanticscholar' in b) setSetting('use_semanticscholar', !!b.use_semanticscholar);
   if (b.limits) {
@@ -70,7 +71,7 @@ async function check(name) {
 const runInfo = (id) => { const r = get('SELECT id, project_id, n, status, level, log, error FROM runs WHERE id=?', Number(id)) || fail('not_found', 'run not found'); return { ...r, log: JSON.parse(r.log), error: P.parseError(r.error) }; };
 
 const routes = [
-  ['GET', '/api/meta', () => ({ stages: STAGES, levels: Object.fromEntries(Object.entries(LEVELS).map(([k, v]) => [k, { ...v, estimate: estimate(k) }])), source_types: SOURCE_TYPES, geo: GEO })],
+  ['GET', '/api/meta', () => ({ stages: STAGES, levels: Object.fromEntries(Object.entries(LEVELS).map(([k, v]) => [k, { ...v, estimate: estimate(k) }])), source_types: SOURCE_TYPES })],
   ['GET', '/api/settings', settings], ['PUT', '/api/settings', (_, b) => saveSettings(b)],
   ['PUT', '/api/keys/:name', ({ name }, b) => { setKey(name, String(b.value || '').trim()); if (PROVIDERS[name]) unblock(name); const { [name]: _, ...rest } = getSetting('checks', {}); setSetting('checks', rest); return settings(); }],
   ['POST', '/api/test/:name', ({ name }) => check(name)],
@@ -79,13 +80,11 @@ const routes = [
   ['GET', '/api/projects', P.listProjects], ['POST', '/api/projects', (_, b) => ({ id: P.createProject(b) })],
   ['GET', '/api/projects/:id', ({ id }) => P.overview(id)], ['PUT', '/api/projects/:id', ({ id }, b) => P.updateProject(id, b)], ['DELETE', '/api/projects/:id', ({ id }) => { P.deleteProject(id); return {}; }],
   ['GET', '/api/projects/:id/sources', ({ id }) => P.library(id)], ['GET', '/api/projects/:id/references', ({ id }) => X.refsHtml(id)],
-  ['GET', '/api/projects/:id/stages/:n', ({ id, n }) => P.stageBundle(id, n)], ['PUT', '/api/projects/:id/stages/:n', ({ id, n }, b) => { P.updateStage(id, n, b); return {}; }],
-  ['POST', '/api/projects/:id/stages/:n/topics', ({ id, n }) => A.suggestTopics(id, n)], ['POST', '/api/projects/:id/stages/:n/plan', ({ id, n }, b) => makePlan(id, n, b)],
+  ['GET', '/api/projects/:id/stages/:n', ({ id, n }) => P.stageBundle(id, n)],
   ['POST', '/api/projects/:id/stages/:n/run', ({ id, n }, b) => ({ id: startRun(id, n, b) })],
   ['POST', '/api/projects/:id/stages/:n/use-run', ({ id, n }, b) => { P.useRun(id, n, b.run); return {}; }], ['POST', '/api/projects/:id/brief-review', ({ id }) => A.reviewBrief(id)],
-  ['POST', '/api/projects/:id/stages/:n/assess', ({ id, n }, b) => A.assessChoice(id, n, b.proposal)], ['POST', '/api/projects/:id/stages/:n/decisions', ({ id, n }, b) => { P.addDecision(id, n, b); return {}; }],
-  ['POST', '/api/projects/:id/stages/:n/confirm', ({ id, n }, b) => P.confirmStage(id, n, b)], ['POST', '/api/projects/:id/stages/:n/impact', ({ id, n }) => A.impact(id, n)],
-  ['POST', '/api/projects/:id/stages/:n/chat', async ({ id, n }, b) => ({ reply: await A.chat(id, n, b.text) })],
+  ['POST', '/api/projects/:id/stages/:n/accept', ({ id, n }) => P.acceptStage(id, n)],
+  ['POST', '/api/projects/:id/stages/:n/chat', ({ id, n }, b) => A.chat(id, n, b.text)],
   ['POST', '/api/projects/:id/evaluate', ({ id }) => A.evaluate(id)],
   ['GET', '/api/runs/:id', ({ id }) => runInfo(id)], ['POST', '/api/runs/:id/resume', ({ id }) => { resumeRun(id); return {}; }], ['POST', '/api/runs/:id/cancel', ({ id }) => { cancelRun(id); return {}; }],
 ].map(([m, path, fn]) => ({ m, re: new RegExp(`^${path.replace(/:(\w+)/g, '(?<$1>[\\w-]+)')}$`), fn }));
