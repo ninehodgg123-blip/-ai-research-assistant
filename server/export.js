@@ -65,7 +65,7 @@ export function slides(pid) {
   const plain = (x) => String(x || '').trim();
   for (const s of stages) {
     if (!s.conclusion) continue;
-    const pts = s.res && !s.res.insufficient ? s.res.topics.flatMap((x) => x.findings).filter((f) => f.kind === 'fact').slice(0, 4).map((f) => `${f.text.replace(/\s*\[S[\d, S]+\]/g, '')} ${[...new Set(f.evidence.map((e) => `[S${e.source}]`))].join('')}`) : [];
+    const pts = s.res && !s.res.insufficient ? s.res.topics.flatMap((x) => x.findings).filter((f) => f.kind === 'fact' && !f.flags.includes('number_check')).slice(0, 4).map((f) => `${f.text.replace(/\s*\[S[\d, S]+\]/g, '')} ${[...new Set(f.evidence.map((e) => `[S${e.source}]`))].join('')}`) : [];
     out.push({ title: `${s.n}. ${s.meta.title[p.lang]}`, body: plain(s.conclusion) });
     if (pts.length) out.push({ title: `${s.meta.title[p.lang]}: ${t.key}`, bullets: pts, notes: plain(s.res.recommendation.reason) });
   }
