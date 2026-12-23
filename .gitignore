@@ -8,3 +8,4 @@ backup*.json
 project-*-backup.json
 
 node_modules/
+.update-temp/

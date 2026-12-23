@@ -4,9 +4,10 @@ import { URLS } from '../config.js';
 import { getSetting } from '../db.js';
 import { AppError, fail } from '../errors.js';
 import { request, sleep } from '../http.js';
-import { block, metered, quotaError } from '../quota.js';
+import { block, metered, quotaError, sayWaiting } from '../quota.js';
 import { getKey } from '../secrets.js';
 
+const pause = (ms) => { sayWaiting('gemini', ms / 1000); return sleep(process.env.DISABLE_PACING === '1' ? 5 : ms); };
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const isLocalUrl = (u) => { try { return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(u).hostname); } catch { return false; } };
 
@@ -36,10 +37,13 @@ const gemini = {
         const details = JSON.stringify(err.details || '') + (err.message || '');
         if (/PerDay|per day|limit: 0\b/i.test(details)) { block('gemini', 'provider'); throw quotaError('gemini'); }
         const wait = Number(/"retryDelay":"([\d.]+)s"/.exec(details)?.[1] || 30);
-        if (attempt < 1 && wait <= 65) { await sleep(wait * 1000 + 500); continue; }
+        if (attempt < 1 && wait <= 65) { await pause(wait * 1000 + 500); continue; }
         throw new AppError('rate_limited', 'Gemini: too many requests per minute');
       }
-      if (r.status >= 500 && attempt < 1) { await sleep(3000); continue; }
+      if (r.status >= 500) { // the free tier is often overloaded for a short while
+        if (attempt < 2) { await pause([4000, 15000][attempt]); continue; }
+        fail('ai_busy', `Gemini HTTP ${r.status}`, { provider: 'gemini' });
+      }
       if (r.status === 404) fail('ai_model', `Model not available: ${this.model()}`);
       if (r.status === 401 || r.status === 403 || /API key/i.test(err.message || '')) fail('bad_key', 'Gemini rejected the API key', { provider: 'gemini' });
       fail('ai_error', `Gemini HTTP ${r.status}: ${(err.message || '').slice(0, 200)}`);
@@ -101,7 +105,9 @@ export async function askJSON({ system, messages, prompt, signal }) {
   requireAI();
   const msgs = messages || [{ role: 'user', content: prompt }];
   for (let i = 0; i < 2; i++) {
-    const data = parseJSON(await activeAI().call({ system, messages: msgs, signal }));
+    let text;
+    try { text = await activeAI().call({ system: i ? `${system}\n- Your previous reply was too long or not valid JSON. Be much more concise and return valid JSON.` : system, messages: msgs, signal }); } catch (e) { if (e.code === 'ai_truncated' && !i) continue; throw e; }
+    const data = parseJSON(text);
     if (data && typeof data === 'object' && !Array.isArray(data)) return data;
   }
   fail('ai_format', 'The model did not return valid JSON twice');

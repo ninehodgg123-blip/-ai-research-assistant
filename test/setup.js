@@ -19,3 +19,6 @@ export async function call(method, path, body, headers = { 'x-app': '1' }) {
 export const ok = async (...a) => { const r = await call(...a); if (r.status !== 200) throw new Error(`${a[0]} ${a[1]}: ${r.status} ${r.text}`); return r.json; };
 export async function finish(id) { for (;;) { const r = await ok('GET', `/api/runs/${id}`); if (r.status !== 'running') return r; await new Promise((x) => setTimeout(x, 30)); } }
 export const stop = () => { app.server.close(); app.server.closeAllConnections(); server.close(); server.closeAllConnections(); };
+const db = await import('../server/db.js');
+/** Empties the saved copies of searches, so that the next run really calls the services. */
+export const forget = () => db.run('DELETE FROM api_cache');

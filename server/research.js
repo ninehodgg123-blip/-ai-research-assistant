@@ -1,11 +1,12 @@
 // Research pipeline for one stage: plan -> search rounds -> read -> check DOIs -> assess -> analyse -> verify.
+import { createHash } from 'node:crypto';
 import { all, get, getSetting, now, run as sql, tx } from './db.js';
-import { RULES, briefText, clip, confirmedText, decisionsText, langName, loadProject, loadStage, runSources, scopeText, topicList } from './context.js';
+import { RULES, briefText, clip, confirmedText, decisionsText, langName, loadProject, latestRun, loadStage, runSources, scopeText, topicList } from './context.js';
 import { fail } from './errors.js';
 import { gradeSource, typeByDomain } from './grade.js';
 import { activeAI, askJSON, requireAI } from './providers/ai.js';
 import { crossref, openalex, semanticscholar, tavily } from './providers/search.js';
-import { usage } from './quota.js';
+import { usage, waitNote } from './quota.js';
 import { ASSESS_BATCH, LEVELS, SOURCE_TYPES, STAGES } from './stages.js';
 import { checkFinding, cleanCitations } from './verify.js';
 
@@ -20,8 +21,19 @@ export function defaultSettings() {
 const wantsAcademic = (s) => s.source_types.some((t) => ACADEMIC_TYPES.includes(t));
 const wantsWeb = (s) => s.source_types.some((t) => t !== 'research') ;
 
-function normaliseQueries(list, st) {
-  const L = LEVELS[st.settings.level], out = [], seen = new Set();
+/** Follow-up searches add to an earlier result: one round, on one focus. */
+export const MODES = ['new', 'more', 'deep', 'compare'];
+const levelFor = (st, mode) => { const L = LEVELS[st.settings.level]; return mode === 'new' ? L : { ...L, rounds: 1, doiChecks: Math.min(L.doiChecks, 6), fullText: Math.min(L.fullText, 5) }; };
+const FOLLOW = {
+  new: () => '',
+  more: (f) => `The user already has a result and wants MORE evidence on: "${f}". Aim every query at that.`,
+  deep: (f) => `The user already has a result and wants to go DEEPER into: "${f}". Look for causes, detailed figures, mechanisms and first-hand studies on exactly that.`,
+  compare: (f) => `The user already has a result and wants a COMPARISON: "${f}". Search for each side separately, with the same measure, so that the sides can be compared fairly.`,
+};
+const cleanAsk = (o = {}) => { const mode = MODES.includes(o.mode) ? o.mode : 'new', focus = str(o.focus).trim().slice(0, 400); if (mode !== 'new' && !focus) fail('invalid', 'Say what to look for'); return { mode, focus }; };
+
+function normaliseQueries(list, st, L = LEVELS[st.settings.level]) {
+  const out = [], seen = new Set();
   const left = { web: wantsWeb(st.settings) ? L.web : 0, academic: wantsAcademic(st.settings) ? L.academic : 0 };
   for (const q of arr(list)) {
     const text = str(q?.q).trim().slice(0, 300), channel = q?.channel === 'academic' ? 'academic' : 'web';
@@ -32,11 +44,12 @@ function normaliseQueries(list, st) {
   return out;
 }
 
-export async function makePlan(pid, n) {
-  const p = loadProject(pid), st = loadStage(pid, n), L = LEVELS[st.settings.level];
+export async function makePlan(pid, n, ask, signal) {
+  const { mode, focus } = cleanAsk(ask), p = loadProject(pid), st = loadStage(pid, n), L = levelFor(st, mode);
+  const base = mode === 'new' ? null : latestRun(p.id, st.n);
   const webN = wantsWeb(st.settings) ? L.web : 0, acN = wantsAcademic(st.settings) ? L.academic : 0;
   const d = await askJSON({
-    system: RULES(p.lang),
+    system: RULES(p.lang), signal,
     prompt: `Plan the evidence search for one stage. Do not answer the research questions yet.
 
 <data name="brief">\n${briefText(p)}\n</data>
@@ -45,12 +58,13 @@ Stage ${n}: ${STAGES[n - 1].title.en}. Purpose: ${STAGES[n - 1].purpose.en}
 Topics to cover: ${topicList(st, 'en').join('; ')}
 <data name="user_scope">\n${scopeText(st)}\n</data>
 Today: ${now().slice(0, 10)}
+${FOLLOW[mode](focus)}${base ? `\n<data name="already_found">\n${runSources(base.id).filter((x) => !x.excluded).map((x) => x.title).join('\n')}\n</data>\nDo not repeat searches that would only find these again.` : ''}
 
 Write exactly ${webN} web queries and ${acN} academic queries. Mix Thai (lang "th") and English (lang "en"). Academic queries are 3 to 7 keywords without operators. If several countries are compared, cover each one and put its English name in "country".
 If the user states a hypothesis, include at least one query that could prove it wrong.
 Shape: {"goal": "what this search must establish", "questions": ["key question", ...max 5], "queries": [{"q": "...", "channel": "web|academic", "lang": "th|en", "target": "${st.settings.source_types.join('|')}", "country": "English country name or empty", "why": "what this query should find"}], "scope_warning": "a problem with the user's scope, or empty"}`,
   });
-  const plan = { goal: str(d.goal), questions: arr(d.questions).map(str).slice(0, 5), queries: normaliseQueries(d.queries, st), scope_warning: str(d.scope_warning), created_at: now() };
+  const plan = { goal: str(d.goal), questions: arr(d.questions).map(str).slice(0, 5), queries: normaliseQueries(d.queries, st, L), scope_warning: str(d.scope_warning), mode, focus, created_at: now() };
   if (!plan.queries.length) fail('ai_format', 'The plan had no usable queries');
   sql('UPDATE stages SET plan=? WHERE project_id=? AND n=?', JSON.stringify(plan), p.id, st.n);
   return plan;
@@ -59,17 +73,21 @@ Shape: {"goal": "what this search must establish", "questions": ["key question",
 const active = new Map(); // runId -> AbortController
 export const cancelRun = (id) => active.get(Number(id))?.abort();
 
-export function startRun(pid, n, queries) {
-  const p = loadProject(pid), st = loadStage(pid, n);
+/** Starts a run. Without queries the run writes its own plan first (one-click research). */
+export function startRun(pid, n, body = {}) {
+  const ask = cleanAsk(body), p = loadProject(pid), st = loadStage(pid, n), L = levelFor(st, ask.mode);
   requireAI();
   if (get("SELECT id FROM runs WHERE project_id=? AND status='running'", p.id)) fail('busy', 'A run is already in progress for this project');
-  const qs = normaliseQueries(queries, st);
-  if (!qs.length) fail('invalid', 'No queries to run');
+  const base = ask.mode === 'new' ? null : latestRun(p.id, st.n) || fail('invalid', 'Run the first research before a follow-up');
+  const qs = body.queries ? normaliseQueries(body.queries, st, L) : null;
+  if (qs && !qs.length) fail('invalid', 'No queries to run');
   const canWeb = tavily.ready() && usage('tavily').remaining > 0;
-  if (!canWeb && !qs.some((q) => q.channel === 'academic')) fail(tavily.ready() ? 'quota' : 'no_key', 'Web search is not available', { provider: 'tavily', resets: 'month' });
-  const id = Number(sql('INSERT INTO runs(project_id,n,status,level,queries,created_at) VALUES(?,?,?,?,?,?)', p.id, st.n, 'running', st.settings.level, JSON.stringify(qs), now()).lastInsertRowid);
+  if (!canWeb && (qs ? !qs.some((q) => q.channel === 'academic') : !wantsAcademic(st.settings))) fail(tavily.ready() ? 'quota' : 'no_key', 'Web search is not available', { provider: 'tavily', resets: 'month' });
+  const id = Number(sql('INSERT INTO runs(project_id,n,status,level,queries,created_at,mode,focus,base_run) VALUES(?,?,?,?,?,?,?,?,?)', p.id, st.n, 'running', st.settings.level, JSON.stringify(qs || []), now(), ask.mode, ask.focus, base?.id ?? null).lastInsertRowid);
+  // A follow-up keeps the sources of the result it builds on; their saved assessments are reused.
+  if (base) for (const s of runSources(base.id)) if (s.excluded !== 'irrelevant') sql('INSERT INTO run_sources(run_id,source_id) VALUES(?,?)', id, s.id);
   if (st.status === 'not_started') sql("UPDATE stages SET status='in_progress' WHERE project_id=? AND n=?", p.id, st.n);
-  execute(id, p, st, qs);
+  execute(id, p, st, { queries: qs, search: true });
   return id;
 }
 /** Analyses sources that an earlier run already saved, without searching again. */
@@ -82,20 +100,34 @@ export function resumeRun(id) {
   sql("UPDATE runs SET status='running', error=NULL WHERE id=?", r.id);
   const st = loadStage(r.project_id, r.n);
   st.settings.level = r.level;
-  execute(r.id, loadProject(r.project_id), st, null);
+  execute(r.id, loadProject(r.project_id), st, { search: false });
 }
 
-async function execute(runId, p, st, queries) {
+async function execute(runId, p, st, { queries, search }) {
   const ctl = new AbortController();
   active.set(runId, ctl);
   const logs = JSON.parse(get('SELECT log FROM runs WHERE id=?', runId).log);
   const log = (code, data = {}) => { logs.push({ t: now(), code, ...data }); sql('UPDATE runs SET log=? WHERE id=?', JSON.stringify(logs), runId); };
-  const c = { runId, p, st, L: LEVELS[st.settings.level], log, signal: ctl.signal, limits: new Set(logs.filter((x) => x.code === 'provider_stopped').map((x) => x.provider)) };
+  const row = get('SELECT mode, focus, base_run FROM runs WHERE id=?', runId), L = levelFor(st, row.mode), had = row.base_run ? countSources({ runId }) : 0;
+  const c = { runId, p, st, L: { ...L, maxSources: had + Math.min(L.maxSources, had ? (L.web + L.academic) * L.perQuery : Infinity) }, mode: row.mode, focus: row.focus, base: row.base_run ? get('SELECT result FROM runs WHERE id=?', row.base_run) : null, log, signal: ctl.signal, limits: new Set(logs.filter((x) => x.code === 'provider_stopped').map((x) => x.provider)) };
   try {
-    if (queries) { await searchRounds(c, queries); await readFullText(c); await checkDois(c); }
-    const result = await analyse(c);
-    sql("UPDATE runs SET status='done', result=?, finished_at=? WHERE id=?", JSON.stringify(result), now(), runId);
-    log('done');
+    await waitNote.run((provider, seconds) => log('wait', { provider, seconds }), async () => {
+      if (search) {
+        if (!queries) {
+          log('plan');
+          queries = (await makePlan(p.id, st.n, { mode: row.mode, focus: row.focus }, ctl.signal)).queries;
+          sql('UPDATE runs SET queries=? WHERE id=?', JSON.stringify(queries), runId);
+        }
+        await searchRounds(c, queries); await readFullText(c); await checkDois(c);
+      }
+      const result = await analyse(c);
+      tx(() => {
+        sql("UPDATE runs SET status='done', result=?, finished_at=? WHERE id=?", JSON.stringify(result), now(), runId);
+        sql('UPDATE stages SET active_run=? WHERE project_id=? AND n=?', runId, p.id, st.n);
+      });
+      log('done');
+      if (search && tavily.ready() && !c.limits.has('tavily')) tavily.test().catch(() => {}); // free call that refreshes the real credit count
+    });
   } catch (e) {
     if (!e.code || e instanceof TypeError) console.error(e);
     sql('UPDATE runs SET status=?, error=?, finished_at=? WHERE id=?', e.code === 'cancelled' ? 'cancelled' : 'failed', JSON.stringify({ code: e.code || 'internal', message: e.code ? e.message : 'internal error', provider: e.provider, resets: e.resets }), now(), runId);
@@ -134,8 +166,11 @@ function stopProvider(c, provider, e) {
 }
 async function searchOne(c, q, round) {
   const s = c.st.settings, opts = { limit: c.L.perQuery, from: s.from, to: s.to, signal: c.signal };
-  const providers = q.channel === 'web' ? [tavily] : [openalex, ...(getSetting('use_semanticscholar', false) ? [semanticscholar] : [])];
+  // Crossref joins in when OpenAlex cannot be used, so a stopped service does not end the academic search.
+  const providers = q.channel === 'web' ? [tavily] : [openalex, ...(getSetting('use_semanticscholar', false) ? [semanticscholar] : []), crossref];
+  let openalexOk = false;
   for (const pr of providers) {
+    if (pr === crossref && openalexOk) continue;
     if (c.limits.has(pr.id)) continue;
     if (!pr.ready()) { stopProvider(c, pr.id, { code: 'no_key' }); continue; }
     const o = { ...opts };
@@ -147,8 +182,17 @@ async function searchOne(c, q, round) {
       if (ACADEMIC_TYPES.includes(q.target) && q.lang === 'th') prefer.push('tci-thaijo.org');
       o.prefer = [...new Set(prefer)];
     }
-    let found = [], error = null;
-    try { found = await pr.search(q.q, o); } catch (e) {
+    let found = [], error = null, cached = false;
+    try {
+      // The same question within a week is answered from the saved copy and costs no quota.
+      const { signal, ...plain } = o, key = createHash('sha256').update(JSON.stringify([pr.id, q.q, plain])).digest('hex');
+      const hit = get('SELECT value FROM api_cache WHERE key=? AND created_at>?', key, new Date(Date.now() - 7 * 86400_000).toISOString());
+      if (hit) { found = JSON.parse(hit.value); cached = true; } else {
+        found = await pr.search(q.q, o);
+        if (found.length) sql('INSERT OR REPLACE INTO api_cache(key,value,created_at) VALUES(?,?,?)', key, JSON.stringify(found), now());
+      }
+      if (pr === openalex) openalexOk = true;
+    } catch (e) {
       if (e.code === 'cancelled') throw e;
       if (!e.code) throw e;
       error = e.code;
@@ -158,7 +202,7 @@ async function searchOne(c, q, round) {
     let fresh = 0;
     tx(() => { for (const x of inRange) if (countSources(c) < c.L.maxSources && saveSource(c, x)) fresh++; });
     sql('INSERT INTO searches(project_id,run_id,n,provider,query,lang,round,results,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)', c.p.id, c.runId, c.st.n, pr.id, q.q, q.lang, round, found.length, error, now());
-    c.log('search', { provider: pr.id, q: q.q, round, found: found.length, fresh, out_of_range: found.length - inRange.length, error });
+    c.log('search', { provider: pr.id, q: q.q, round, found: found.length, fresh, cached, out_of_range: found.length - inRange.length, error });
   }
 }
 async function searchRounds(c, queries) {
@@ -182,7 +226,7 @@ Shape: {"enough": true, "missing": ["..."], "queries": [{"q": "", "channel": "we
     });
     c.log('gap_check', { enough: d.enough === true, missing: arr(d.missing).map(str).slice(0, 6) });
     if (d.enough === true) break;
-    qs = normaliseQueries(d.queries, c.st);
+    qs = normaliseQueries(d.queries, c.st, c.L);
   }
 }
 async function readFullText(c) {
@@ -225,7 +269,21 @@ async function checkDois(c) {
 // ---------- analysis ----------
 const sourceBlock = (s) => `<source id="S${s.num}" type="${s.type || 'unknown'}" year="${s.year || 'unknown'}" read="${s.read_level}">\nTitle: ${s.title}\nPublisher: ${s.venue || s.publisher || 'unknown'}\n${s.content}\n</source>`;
 
+/** Judgements depend on the brief, the stage and the target; while those are unchanged an earlier judgement still holds. */
+const contextKey = (c) => createHash('sha256').update(JSON.stringify([c.p.name, c.p.brief, c.p.lang, c.st.n, c.st.scope.consumers || '', c.st.scope.area || '', c.st.settings.geo, c.st.settings.countries || ''])).digest('hex').slice(0, 16);
+const whyOut = (c, type, a) => (!c.st.settings.source_types.includes(type) ? 'type' : a.irrelevant ? 'irrelevant' : null);
+
 async function assess(c, sources) {
+  const ctx = contextKey(c);
+  let reused = 0;
+  for (const s of sources) {
+    if (s.assessment) continue;
+    const old = all('SELECT rs.assessment FROM run_sources rs JOIN runs r ON r.id=rs.run_id WHERE rs.source_id=? AND r.n=? AND rs.assessment IS NOT NULL ORDER BY r.id DESC LIMIT 5', s.id, c.st.n).map((x) => JSON.parse(x.assessment)).find((a) => a.ctx === ctx && a.read === s.content.length && a.grade);
+    if (!old) continue;
+    s.assessment = old; reused++;
+    sql('UPDATE run_sources SET assessment=?, excluded=? WHERE run_id=? AND source_id=?', JSON.stringify(old), whyOut(c, s.type || 'web', old), c.runId, s.id);
+  }
+  if (reused) c.log('assess_reused', { n: reused });
   const pending = sources.filter((s) => !s.assessment && !s.excluded);
   for (let i = 0; i < pending.length; i += ASSESS_BATCH) {
     const batch = pending.slice(i, i + ASSESS_BATCH);
@@ -251,10 +309,8 @@ Shape: {"sources": [{"id": "S1", "type": "...", "method": {"score": 2, "reason":
       const type = data.type || 'web';
       const g = gradeSource({ ...data, type }, a);
       const n = (k) => (a?.[k] ? str(a[k]) : null);
-      const out = { ...g, study_method: n('study_method'), study_sample: n('study_sample'), findings: n('findings'), limitations: n('limitations'), use_reason: n('use_reason') };
-      const allowed = c.st.settings.source_types.includes(type);
-      const why = !allowed ? 'type' : a?.relevance?.score === 0 ? 'irrelevant' : null;
-      sql('UPDATE run_sources SET assessment=?, excluded=? WHERE run_id=? AND source_id=?', JSON.stringify(out), why, c.runId, id);
+      const out = { ...g, study_method: n('study_method'), study_sample: n('study_sample'), findings: n('findings'), limitations: n('limitations'), use_reason: n('use_reason'), irrelevant: a?.relevance?.score === 0, ctx, read: s.content.length };
+      sql('UPDATE run_sources SET assessment=?, excluded=? WHERE run_id=? AND source_id=?', JSON.stringify(out), whyOut(c, type, out), c.runId, id);
     }
   }
 }
@@ -272,6 +328,20 @@ function coverage(c, used, allSources) {
   };
 }
 
+/** Keeps the prompt inside the free tier's tokens-per-minute limit by shortening long texts evenly. */
+function fit(sources, budget = 240_000) {
+  const total = sources.reduce((a, s) => a + s.content.length, 0);
+  if (total <= budget) return sources;
+  const cap = Math.max(800, Math.floor(budget / sources.length));
+  return sources.map((s) => ({ ...s, content: s.content.slice(0, cap) }));
+}
+const TASK = {
+  new: () => '',
+  more: (f) => `This updates an earlier result with extra evidence on: "${f}".`,
+  deep: (f) => `This updates an earlier result with a deeper look at: "${f}". Give that part the most detail.`,
+  compare: (f) => `This updates an earlier result with a comparison: "${f}". One table must compare the sides on the same measures; write "–" where a side has no evidence.`,
+};
+
 async function analyse(c) {
   await assess(c, runSources(c.runId));
   const everything = runSources(c.runId), used = everything.filter((s) => !s.excluded);
@@ -287,7 +357,8 @@ async function analyse(c) {
 <data name="confirmed_conclusions">\n${confirmedText(c.p.id, 10, S.n)}\n</data>
 <data name="decisions">\n${decisionsText(c.p.id)}\n</data>
 <data name="user_scope">\n${scopeText(c.st)}\n</data>
-${used.map((s) => sourceBlock(s).replace('<source ', `<source grade="${s.assessment?.grade || 'none'}" `)).join('\n')}
+${TASK[c.mode](c.focus)}${c.base ? `\n<data name="earlier_result">\n${str(JSON.parse(c.base.result || '{}').summary)}\n</data>\nIn "focus_answer" answer the user's follow-up directly, and say honestly when the evidence does not settle it.` : ''}
+${fit(used).map((s) => sourceBlock(s).replace('<source ', `<source grade="${s.assessment?.grade || 'none'}" `)).join('\n')}
 
 Topics, use these titles: ${topics.map((t) => `"${t}"`).join(', ')}
 
@@ -299,12 +370,12 @@ Every finding has a kind:
 If a topic has no evidence, give it an empty findings list and explain what is missing in "missing". Do not fill gaps from memory. Prefer grade A and B sources; say when a point rests only on C or D. Keep figures in the unit and scale of the source.
 Give 2 to 4 real options the user could choose at this stage, with honest pros and cons, and recommend one.
 "tables": ${S.table}. Put source marks such as [S3] in cells with figures and write "–" when unknown.
-Shape: {"summary": "3 to 5 sentences with [S#] marks", "topics": [{"title": "", "findings": [{"text": "", "kind": "fact|inference|hypothesis|unverified", "evidence": [{"source": "S1", "quote": ""}]}], "missing": ""}], "tables": [{"title": "", "columns": [""], "rows": [[""]]}], "conflicts": [{"issue": "", "sources": ["S1", "S2"], "explanation": ""}], "gaps": ["what still needs research"], "options": [{"name": "", "description": "", "pros": [""], "cons": [""], "sources": ["S1"], "brief_fit": "how it fits the brief"}], "recommendation": {"option": "name", "reason": "with [S#] marks", "confidence": "high|medium|low"}, "conclusion_draft": "a conclusion the user could edit and confirm, with [S#] marks", "next_scope": "scope suggested for the next stage", "lesson": {"concept": "one idea or framework worth learning from this stage", "explanation": "plain explanation using this project as the example", "check_question": "a question that lets the user test their understanding"}}`,
+Shape: {${c.base ? '"focus_answer": {"text": "2 to 5 sentences with [S#] marks", "enough": true}, ' : ''}"summary": "3 to 5 sentences with [S#] marks", "topics": [{"title": "", "findings": [{"text": "", "kind": "fact|inference|hypothesis|unverified", "evidence": [{"source": "S1", "quote": ""}]}], "missing": ""}], "tables": [{"title": "", "columns": [""], "rows": [[""]]}], "conflicts": [{"issue": "", "sources": ["S1", "S2"], "explanation": ""}], "gaps": ["what still needs research"], "options": [{"name": "", "description": "", "pros": [""], "cons": [""], "sources": ["S1"], "brief_fit": "how it fits the brief"}], "recommendation": {"option": "name", "reason": "with [S#] marks", "confidence": "high|medium|low"}, "conclusion_draft": "a conclusion the user could edit and confirm, with [S#] marks", "next_scope": "scope suggested for the next stage", "lesson": {"concept": "one idea or framework worth learning from this stage", "explanation": "plain explanation using this project as the example", "check_question": "a question that lets the user test their understanding"}}`,
   });
   const nums = new Set(sources.keys()), cc = (t) => cleanCitations(str(t), nums);
   const ids = (l) => [...new Set(arr(l).map((x) => Number(str(x).replace(/\D/g, ''))).filter((x) => nums.has(x)))];
   const result = {
-    insufficient: false, coverage: cov, summary: cc(d.summary),
+    insufficient: false, coverage: cov, focus: c.base ? { mode: c.mode, text: c.focus, answer: cc(d.focus_answer?.text), enough: d.focus_answer?.enough === true } : null, summary: cc(d.summary),
     topics: arr(d.topics).map((t) => ({ title: str(t?.title), findings: arr(t?.findings).map((f) => checkFinding(f || {}, sources)).filter((f) => f.text), missing: str(t?.missing) })).filter((t) => t.title),
     tables: arr(d.tables).slice(0, 3).map((t) => ({ title: str(t?.title), columns: arr(t?.columns).map(str), rows: arr(t?.rows).map((r) => arr(r).map(cc)) })).filter((t) => t.columns.length && t.rows.length),
     conflicts: arr(d.conflicts).map((x) => ({ issue: str(x?.issue), sources: ids(x?.sources), explanation: cc(x?.explanation) })).filter((x) => x.issue),
@@ -328,7 +399,7 @@ async function secondCheck(c, result, used) {
     const d = await askJSON({
       system: RULES(c.p.lang), signal: c.signal,
       prompt: `Check claims written by someone else. For each claim decide whether the cited source text supports it: "supported", "partial" (overstated, wrong scope, year, area or unit) or "unsupported".
-${used.filter((s) => need.has(s.num)).map(sourceBlock).join('\n')}
+${fit(used.filter((s) => need.has(s.num))).map(sourceBlock).join('\n')}
 <data name="claims">\n${facts.map((f, i) => `${i + 1}. ${f.text} (cites ${f.evidence.map((e) => `S${e.source}`).join(', ')})`).join('\n')}\n</data>
 Shape: {"checks": [{"claim": 1, "verdict": "supported|partial|unsupported", "note": "short reason when not supported"}]}`,
     });

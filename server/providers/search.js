@@ -3,7 +3,7 @@
 import { URLS } from '../config.js';
 import { AppError, fail } from '../errors.js';
 import { request, sleep } from '../http.js';
-import { block, metered, quotaError, syncUsed, unblock } from '../quota.js';
+import { block, metered, quotaError, setReported, syncUsed, unblock } from '../quota.js';
 import { getKey } from '../secrets.js';
 
 const item = (o) => ({ provider: '', kind: 'web', title: '', authors: [], year: null, date: null, venue: null, volume: null, issue: null, pages: null, publisher: null, doi: null, url: '', oa_url: null, abstract: null, text: '', cited_by: null, language: null, retracted: false, ...o });
@@ -14,7 +14,9 @@ const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : null);
 async function guarded(p, units, url, opts) {
   for (let attempt = 0; ; attempt++) {
     const r = await metered(p, units, () => request(url, opts));
+    if (p === 'openalex' && r.headers.get('x-ratelimit-limit-usd')) setReported(p, { left_usd: Number(r.headers.get('x-ratelimit-remaining-usd')), limit_usd: Number(r.headers.get('x-ratelimit-limit-usd')) });
     if (r.ok) return r;
+    if (r.status >= 500 && attempt < 1) { await sleep(process.env.DISABLE_PACING === '1' ? 5 : 2500); continue; }
     if (r.status === 401 || r.status === 403) fail('bad_key', `${p} rejected the request (HTTP ${r.status})`, { provider: p });
     if (p === 'tavily' && (r.status === 432 || r.status === 433)) { block(p, 'provider'); throw quotaError(p); }
     if (r.status === 429) {
@@ -61,6 +63,7 @@ export const tavily = {
     const a = r.json?.account || {};
     const used = Math.max(Number(a.plan_usage) || 0, Number(r.json?.key?.usage) || 0);
     unblock('tavily'); syncUsed('tavily', used);
+    setReported('tavily', { used, limit: a.plan_limit ?? null, paygo: Number(a.paygo_limit) > 0 });
     return { plan: a.current_plan || null, used, limit: a.plan_limit ?? null, paygo: Number(a.paygo_limit) > 0 };
   },
 };
@@ -97,6 +100,8 @@ export const openalex = {
     const r = await request(getKey('openalex') ? `${URLS.openalex}/rate-limit` : `${URLS.openalex}/works?per_page=1&select=id&filter=publication_year:2024`, { headers: this.headers() });
     if (!r.ok) fail(r.status === 401 || r.status === 403 ? 'bad_key' : 'http', `OpenAlex HTTP ${r.status}`, { provider: 'openalex' });
     unblock('openalex');
+    const rl = r.json?.rate_limit;
+    if (rl?.daily_budget_usd != null) setReported('openalex', { left_usd: rl.daily_remaining_usd, limit_usd: rl.daily_budget_usd });
     return { with_key: !!getKey('openalex') };
   },
 };
@@ -122,8 +127,21 @@ export function titleMatch(a, b) {
   const hit = [...A].filter((w) => B.has(w)).length;
   return hit / Math.max(1, Math.min(A.size, B.size)) >= 0.7;
 }
+const crNames = (l) => (l || []).map((a) => (a.family ? { family: a.family, given: a.given || '' } : { literal: a.name })).filter((a) => a.family || a.literal);
 export const crossref = {
   id: 'crossref',
+  ready: () => true,
+  /** Backup academic search for when OpenAlex cannot be used. Crossref rarely has abstracts, so read levels are lower. */
+  async search(q, { limit = 5, from, to, signal } = {}) {
+    const p = new URLSearchParams({ 'query.bibliographic': q, rows: String(limit), select: 'DOI,title,author,issued,container-title,volume,issue,page,type,abstract,publisher' });
+    const f = ['type:journal-article']; if (from) f.push(`from-pub-date:${from}`); if (to) f.push(`until-pub-date:${to}`);
+    p.set('filter', f.join(','));
+    const r = await guarded('crossref', 1, `${URLS.crossref}/works?${p}`, { signal });
+    return (r.json?.message?.items || []).map((m) => {
+      const doi = cleanDoi(m.DOI), names = crNames(m.author);
+      return item({ provider: 'crossref', kind: 'journal', title: strip(m.title?.[0]), names, authors: names.map((n) => n.literal || `${n.given} ${n.family}`.trim()), year: m.issued?.['date-parts']?.[0]?.[0] || null, venue: strip(m['container-title']?.[0]) || null, volume: m.volume || null, issue: m.issue || null, pages: (m.page || '').replace(/-/g, '–') || null, publisher: m.publisher || null, doi, doi_status: 'verified', url: `https://doi.org/${doi}`, abstract: strip(m.abstract) || null });
+    }).filter((x) => x.title && x.doi);
+  },
   /** Returns {status: 'verified'|'mismatch'|'not_found', meta}. */
   async verify(doi, title, { signal } = {}) {
     const mail = process.env.CROSSREF_MAILTO;
@@ -137,7 +155,7 @@ export const crossref = {
     return {
       status: 'verified',
       meta: {
-        names: (m.author || []).map((a) => (a.family ? { family: a.family, given: a.given || '' } : { literal: a.name })).filter((a) => a.family || a.literal),
+        names: crNames(m.author),
         venue: strip(m['container-title']?.[0]) || null, volume: m.volume || null, issue: m.issue || null, pages: (m.page || m['article-number'] || '').replace(/-/g, '–') || null,
         publisher: m.publisher || null, year: m.issued?.['date-parts']?.[0]?.[0] || null, type: m.type || null, abstract: strip(m.abstract) || null,
       },

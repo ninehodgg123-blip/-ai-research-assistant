@@ -1,7 +1,14 @@
 import { AppError } from './errors.js';
 
 /** fetch with timeout. Returns {status, json, text, headers}; throws AppError('network') when no response arrived. */
-export async function request(url, { method = 'GET', headers = {}, body, timeout = 30_000, signal } = {}) {
+export async function request(url, opts = {}) {
+  try { return await once(url, opts); } catch (e) {
+    if (e.code !== 'network') throw e;
+    await sleep(process.env.DISABLE_PACING === '1' ? 5 : 1500); // a dropped connection often works the second time
+    return once(url, opts);
+  }
+}
+async function once(url, { method = 'GET', headers = {}, body, timeout = 30_000, signal } = {}) {
   const signals = [AbortSignal.timeout(timeout)];
   if (signal) signals.push(signal);
   let res, text;

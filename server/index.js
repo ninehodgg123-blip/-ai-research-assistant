@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { APP_PASSWORD, HOST, IS_LOCAL, PORT, ROOT } from './config.js';
 import { get, getSetting, setSetting } from './db.js';
 import { AppError, fail } from './errors.js';
@@ -14,12 +15,15 @@ import { cancelRun, makePlan, resumeRun, startRun } from './research.js';
 import * as P from './project.js';
 import * as A from './advisor.js';
 import * as X from './export.js';
-import { exportBackup, importBackup } from './backup.js';
+import { exportAll, exportBackup, importAny } from './backup.js';
+import { reportDocx, slidesPptx } from './office.js';
 
 if (!IS_LOCAL && !APP_PASSWORD) { console.error('HOST is open to other machines, so APP_PASSWORD must be set. Not starting.'); process.exit(1); }
 if (!IS_LOCAL && APP_PASSWORD.length < 12) { console.error('APP_PASSWORD must have at least 12 characters. Not starting.'); process.exit(1); }
 
+const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
 const settings = () => ({
+  version: VERSION,
   free_mode: getSetting('free_mode', true), ai: aiStatus(), gemini_model: getSetting('gemini_model', DEFAULT_GEMINI_MODEL), ai_provider: getSetting('ai_provider', 'gemini'),
   oc_base_url: getSetting('oc_base_url', ''), oc_model: getSetting('oc_model', ''), use_semanticscholar: getSetting('use_semanticscholar', false),
   keys: Object.fromEntries(KEY_NAMES.map((k) => [k, keyStatus(k)])), usage: Object.keys(PROVIDERS).map(usage), ephemeral: process.env.EPHEMERAL_DATA === '1',
@@ -71,13 +75,14 @@ const routes = [
   ['PUT', '/api/keys/:name', ({ name }, b) => { setKey(name, String(b.value || '').trim()); if (PROVIDERS[name]) unblock(name); const { [name]: _, ...rest } = getSetting('checks', {}); setSetting('checks', rest); return settings(); }],
   ['POST', '/api/test/:name', ({ name }) => check(name)],
   ['POST', '/api/test', async () => { await Promise.all(['gemini', 'tavily', 'openalex'].map(check)); return settings(); }],
-  ['POST', '/api/import', (_, b) => ({ id: importBackup(b) })],
+  ['POST', '/api/import', (_, b) => ({ ids: importAny(b) })],
   ['GET', '/api/projects', P.listProjects], ['POST', '/api/projects', (_, b) => ({ id: P.createProject(b) })],
   ['GET', '/api/projects/:id', ({ id }) => P.overview(id)], ['PUT', '/api/projects/:id', ({ id }, b) => P.updateProject(id, b)], ['DELETE', '/api/projects/:id', ({ id }) => { P.deleteProject(id); return {}; }],
   ['GET', '/api/projects/:id/sources', ({ id }) => P.library(id)], ['GET', '/api/projects/:id/references', ({ id }) => X.refsHtml(id)],
   ['GET', '/api/projects/:id/stages/:n', ({ id, n }) => P.stageBundle(id, n)], ['PUT', '/api/projects/:id/stages/:n', ({ id, n }, b) => { P.updateStage(id, n, b); return {}; }],
-  ['POST', '/api/projects/:id/stages/:n/topics', ({ id, n }) => A.suggestTopics(id, n)], ['POST', '/api/projects/:id/stages/:n/plan', ({ id, n }) => makePlan(id, n)],
-  ['POST', '/api/projects/:id/stages/:n/run', ({ id, n }, b) => ({ id: startRun(id, n, b.queries) })],
+  ['POST', '/api/projects/:id/stages/:n/topics', ({ id, n }) => A.suggestTopics(id, n)], ['POST', '/api/projects/:id/stages/:n/plan', ({ id, n }, b) => makePlan(id, n, b)],
+  ['POST', '/api/projects/:id/stages/:n/run', ({ id, n }, b) => ({ id: startRun(id, n, b) })],
+  ['POST', '/api/projects/:id/stages/:n/use-run', ({ id, n }, b) => { P.useRun(id, n, b.run); return {}; }], ['POST', '/api/projects/:id/brief-review', ({ id }) => A.reviewBrief(id)],
   ['POST', '/api/projects/:id/stages/:n/assess', ({ id, n }, b) => A.assessChoice(id, n, b.proposal)], ['POST', '/api/projects/:id/stages/:n/decisions', ({ id, n }, b) => { P.addDecision(id, n, b); return {}; }],
   ['POST', '/api/projects/:id/stages/:n/confirm', ({ id, n }, b) => P.confirmStage(id, n, b)], ['POST', '/api/projects/:id/stages/:n/impact', ({ id, n }) => A.impact(id, n)],
   ['POST', '/api/projects/:id/stages/:n/chat', async ({ id, n }, b) => ({ reply: await A.chat(id, n, b.text) })],
@@ -87,6 +92,7 @@ const routes = [
 
 const STATUS = { invalid: 400, bad_backup: 400, not_found: 404, no_key: 409, busy: 409, free_mode: 409, quota: 429, rate_limited: 429 };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
+const OFFICE = { docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
 const hash = (s) => createHash('sha256').update(s).digest();
 
 async function readBody(req, max) {
@@ -111,10 +117,11 @@ async function handle(req, res) {
   try {
     if (path.startsWith('/api/')) {
       if (req.method !== 'GET' && req.headers['x-app'] !== '1') return json(403, { error: { code: 'invalid', message: 'Missing x-app header' } });
-      const ex = /^\/api\/projects\/(\d+)\/export\/(report\.md|report\.html|slides\.md|backup\.json)$/.exec(path);
+      const ex = /^\/api\/projects\/(\d+)\/export\/(report\.md|report\.html|slides\.md|backup\.json|report\.docx|slides\.pptx)$/.exec(path);
+      if (path === '/api/backup.json' && req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="backup-all-${new Date().toISOString().slice(0, 10)}.json"` }); return res.end(exportAll()); }
       if (ex && req.method === 'GET') {
-        const body = { 'report.md': X.reportMd, 'report.html': X.reportHtml, 'slides.md': X.slidesMd, 'backup.json': exportBackup }[ex[2]](ex[1]), html = ex[2].endsWith('html');
-        res.writeHead(200, { 'content-type': `${html ? 'text/html' : ex[2].endsWith('json') ? 'application/json' : 'text/markdown'}; charset=utf-8`, 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", ...(html ? {} : { 'content-disposition': `attachment; filename="project-${ex[1]}-${ex[2]}"` }) });
+        const body = { 'report.md': X.reportMd, 'report.html': X.reportHtml, 'slides.md': X.slidesMd, 'backup.json': exportBackup, 'report.docx': reportDocx, 'slides.pptx': slidesPptx }[ex[2]](ex[1]), html = ex[2].endsWith('html');
+        res.writeHead(200, { 'content-type': `${html ? 'text/html; charset=utf-8' : OFFICE[ex[2].split('.')[1]] || (ex[2].endsWith('json') ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8')}`, 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", ...(html ? {} : { 'content-disposition': `attachment; filename="project-${ex[1]}-${ex[2]}"` }) });
         return res.end(body);
       }
       for (const r of routes) {

@@ -19,6 +19,11 @@ export function createProject({ name, brief, lang }) {
 export function listProjects() {
   return all('SELECT id, name, brief, updated_at FROM projects ORDER BY updated_at DESC').map((p) => ({ id: p.id, name: p.name, question: JSON.parse(p.brief).question, updated_at: p.updated_at, stages: all('SELECT n, status FROM stages WHERE project_id=? ORDER BY n', p.id), sources: get('SELECT COUNT(*) c FROM sources WHERE project_id=?', p.id).c }));
 }
+/** Switches the stage to an earlier result. */
+export function useRun(pid, n, runId) {
+  get('SELECT 1 FROM runs WHERE id=? AND project_id=? AND n=? AND result IS NOT NULL', Number(runId), Number(pid), Number(n)) || fail('not_found', 'run not found');
+  sql('UPDATE stages SET active_run=? WHERE project_id=? AND n=?', Number(runId), Number(pid), Number(n));
+}
 export const touch = (id) => sql('UPDATE projects SET updated_at=? WHERE id=?', now(), Number(id));
 
 /** Marks finished later stages for review. Returns [{n, how}]. */
@@ -87,11 +92,12 @@ export function confirmStage(pid, n, { conclusion, reason, next_scope }) {
 
 const publicSource = ({ content, ...s }) => ({ ...s, text_preview: content.slice(0, 1500) });
 export function stageBundle(pid, n) {
-  const st = loadStage(pid, n), r = latestRun(pid, n), last = get('SELECT id, status, level, log, error, created_at FROM runs WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 1', Number(pid), Number(n));
+  const st = loadStage(pid, n), r = latestRun(pid, n), last = get('SELECT id, status, level, log, error, created_at, mode, focus FROM runs WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 1', Number(pid), Number(n));
   return {
     ...st, result: r ? { run_id: r.id, level: r.level, at: r.finished_at, ...r.result } : null,
     sources: r ? runSources(r.id).map(publicSource) : [],
     last_run: last ? { ...last, log: JSON.parse(last.log), error: parseError(last.error), saved: get('SELECT COUNT(*) c FROM run_sources WHERE run_id=?', last.id).c } : null,
+    versions: all('SELECT id, level, mode, focus, finished_at FROM runs WHERE project_id=? AND n=? AND result IS NOT NULL ORDER BY id DESC', Number(pid), Number(n)),
     assessments: all('SELECT id, proposal, result, created_at FROM assessments WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 10', Number(pid), Number(n)).map((a) => ({ ...a, result: JSON.parse(a.result) })),
     messages: all('SELECT role, content, created_at FROM messages WHERE project_id=? AND n=? ORDER BY id', Number(pid), Number(n)),
     history: all('SELECT provider, query, lang, round, results, error, created_at FROM searches WHERE project_id=? AND n=? ORDER BY id DESC LIMIT 100', Number(pid), Number(n)),
@@ -109,7 +115,10 @@ export function library(pid) {
 export function overview(pid) {
   const p = loadProject(pid), ev = get('SELECT result, created_at FROM evaluations WHERE project_id=? ORDER BY id DESC LIMIT 1', p.id);
   return {
-    ...p, stages: all('SELECT n, status, conclusion, next_scope, confirmed_at, review FROM stages WHERE project_id=? ORDER BY n', p.id).map((s) => ({ ...s, review: JSON.parse(s.review) })),
+    ...p, stages: all('SELECT n, status, conclusion, next_scope, confirmed_at, review FROM stages WHERE project_id=? ORDER BY n', p.id).map((s) => {
+      const r = latestRun(p.id, s.n), f = r && !r.result.insufficient ? r.result.topics.flatMap((t) => t.findings) : [];
+      return { ...s, review: JSON.parse(s.review), research: r ? { at: r.finished_at, insufficient: !!r.result.insufficient, used: r.result.coverage.used, facts: f.filter((x) => x.kind === 'fact').length, open: f.filter((x) => x.kind === 'unverified' || x.kind === 'hypothesis').length } : null };
+    }),
     decisions: all('SELECT * FROM decisions WHERE project_id=? ORDER BY id DESC', p.id), evaluation: ev ? { ...JSON.parse(ev.result), at: ev.created_at } : null,
     running: get("SELECT id, n FROM runs WHERE project_id=? AND status='running'", p.id) || null, source_count: get('SELECT COUNT(*) c FROM sources WHERE project_id=?', p.id).c,
   };

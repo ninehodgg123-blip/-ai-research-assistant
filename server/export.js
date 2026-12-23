@@ -1,12 +1,13 @@
 // Exports are built from saved data only; no AI call is made here.
+import { all } from './db.js';
 import { latestRun, loadProject } from './context.js';
 import { library, overview } from './project.js';
 import { STAGES } from './stages.js';
-import { apaHtml, apaMd, sortRefs } from './apa.js';
+import { apaHtml, apaMd, apaText, sortRefs } from './apa.js';
 
 const L = {
-  th: { brief: 'โจทย์โปรเจ็กต์', objective: 'วัตถุประสงค์', question: 'โจทย์หลัก', industry: 'อุตสาหกรรมหรือเทรนด์', geography: 'ขอบเขตพื้นที่', consumers: 'กลุ่มผู้บริโภค', materials: 'วัสดุหรือเทคโนโลยี', budget: 'งบประมาณ', instructor: 'ข้อกำหนดของอาจารย์', deliverable: 'รูปแบบผลงาน', extra: 'ข้อกำหนดเพิ่มเติม', stage: 'ขั้นตอนที่', conclusion: 'ข้อสรุปที่ยืนยัน', none: 'ยังไม่ได้ยืนยันข้อสรุป', flagged: 'ต้องทบทวน เพราะขั้นตอนก่อนหน้าเปลี่ยน', findings: 'ผลการศึกษา', gaps: 'สิ่งที่ยังไม่รู้', conflicts: 'หลักฐานที่ขัดแย้งกัน', next: 'ขอบเขตที่ส่งต่อ', decisions: 'บันทึกการตัดสินใจ', reason: 'เหตุผล', stance: 'ความเห็น AI', evaluation: 'การประเมินโปรเจ็กต์', refs: 'รายการอ้างอิง (APA 7)', refnote: 'ตรวจทานชื่อผู้แต่งและตัวพิมพ์ก่อนส่งงาน เพราะข้อมูลมาจากฐานข้อมูลภายนอกโดยอัตโนมัติ', noev: 'ไม่พบหลักฐานเพียงพอ', noresearch: 'ยังไม่ได้ค้นคว้า', fact: 'ข้อเท็จจริง', inference: 'ข้อสรุปจากการวิเคราะห์', hypothesis: 'สมมติฐาน', unverified: 'ยังยืนยันไม่ได้', met: 'ผ่าน', partial: 'ผ่านบางส่วน', not_met: 'ไม่ผ่าน', cannot_tell: 'ยังตัดสินไม่ได้', support: 'สนับสนุน', conditional: 'สนับสนุนแบบมีเงื่อนไข', disagree: 'ไม่เห็นด้วย', insufficient: 'หลักฐานไม่พอ', made: 'สร้างเมื่อ', key: 'ประเด็นสำคัญ', speaker: 'บทพูด', next_steps: 'ขั้นต่อไป', map: 'ตารางเทียบหมายเลขแหล่งข้อมูล', numcheck: 'ตรวจตัวเลขกับต้นฉบับ' },
-  en: { brief: 'Project brief', objective: 'Objective', question: 'Main question', industry: 'Industry or trend', geography: 'Geographic scope', consumers: 'Consumer group', materials: 'Materials or technology', budget: 'Budget', instructor: "Instructor's requirements", deliverable: 'Deliverable', extra: 'Other requirements', stage: 'Stage', conclusion: 'Confirmed conclusion', none: 'No confirmed conclusion yet', flagged: 'Needs review because an earlier stage changed', findings: 'Findings', gaps: 'What is still unknown', conflicts: 'Conflicting evidence', next: 'Scope carried forward', decisions: 'Decision log', reason: 'Reason', stance: 'AI stance', evaluation: 'Project evaluation', refs: 'References (APA 7)', refnote: 'Check author names and capitalisation before submitting; the metadata comes automatically from external databases.', noev: 'Not enough evidence found', noresearch: 'No research yet', fact: 'Fact', inference: 'Inference', hypothesis: 'Hypothesis', unverified: 'Unverified', met: 'Met', partial: 'Partly met', not_met: 'Not met', cannot_tell: 'Cannot tell', support: 'Supports', conditional: 'Supports with conditions', disagree: 'Disagrees', insufficient: 'Not enough evidence', made: 'Created', key: 'Key points', speaker: 'Speaker notes', next_steps: 'Next steps', map: 'Source number index', numcheck: 'check figure against the source' },
+  th: { brief: 'โจทย์โปรเจ็กต์', objective: 'วัตถุประสงค์', question: 'โจทย์หลัก', industry: 'อุตสาหกรรมหรือเทรนด์', geography: 'ขอบเขตพื้นที่', consumers: 'กลุ่มผู้บริโภค', materials: 'วัสดุหรือเทคโนโลยี', budget: 'งบประมาณ', instructor: 'ข้อกำหนดของอาจารย์', deliverable: 'รูปแบบผลงาน', extra: 'ข้อกำหนดเพิ่มเติม', stage: 'ขั้นตอนที่', conclusion: 'ข้อสรุปที่ยืนยัน', none: 'ยังไม่ได้ยืนยันข้อสรุป', flagged: 'ต้องทบทวน เพราะขั้นตอนก่อนหน้าเปลี่ยน', findings: 'ผลการศึกษา', gaps: 'สิ่งที่ยังไม่รู้', conflicts: 'หลักฐานที่ขัดแย้งกัน', next: 'ขอบเขตที่ส่งต่อ', decisions: 'บันทึกการตัดสินใจ', reason: 'เหตุผล', stance: 'ความเห็น AI', evaluation: 'การประเมินโปรเจ็กต์', refs: 'รายการอ้างอิง (APA 7)', refnote: 'ตรวจทานชื่อผู้แต่งและตัวพิมพ์ก่อนส่งงาน เพราะข้อมูลมาจากฐานข้อมูลภายนอกโดยอัตโนมัติ', noev: 'ไม่พบหลักฐานเพียงพอ', noresearch: 'ยังไม่ได้ค้นคว้า', fact: 'ข้อเท็จจริง', inference: 'ข้อสรุปจากการวิเคราะห์', hypothesis: 'สมมติฐาน', unverified: 'ยังยืนยันไม่ได้', met: 'ผ่าน', partial: 'ผ่านบางส่วน', not_met: 'ไม่ผ่าน', cannot_tell: 'ยังตัดสินไม่ได้', support: 'สนับสนุน', conditional: 'สนับสนุนแบบมีเงื่อนไข', disagree: 'ไม่เห็นด้วย', insufficient: 'หลักฐานไม่พอ', method: 'ภาคผนวก: วิธีค้นคว้า', method_t: 'คำค้น ฐานข้อมูล และจำนวนผลที่พบในแต่ละครั้ง เพื่อให้ผู้อื่นค้นซ้ำได้ การวิเคราะห์ใช้ AI ช่วยและผู้จัดทำเป็นผู้ยืนยันข้อสรุป', kept: 'ใช้', made: 'สร้างเมื่อ', key: 'ประเด็นสำคัญ', speaker: 'บทพูด', next_steps: 'ขั้นต่อไป', map: 'ตารางเทียบหมายเลขแหล่งข้อมูล', numcheck: 'ตรวจตัวเลขกับต้นฉบับ' },
+  en: { brief: 'Project brief', objective: 'Objective', question: 'Main question', industry: 'Industry or trend', geography: 'Geographic scope', consumers: 'Consumer group', materials: 'Materials or technology', budget: 'Budget', instructor: "Instructor's requirements", deliverable: 'Deliverable', extra: 'Other requirements', stage: 'Stage', conclusion: 'Confirmed conclusion', none: 'No confirmed conclusion yet', flagged: 'Needs review because an earlier stage changed', findings: 'Findings', gaps: 'What is still unknown', conflicts: 'Conflicting evidence', next: 'Scope carried forward', decisions: 'Decision log', reason: 'Reason', stance: 'AI stance', evaluation: 'Project evaluation', refs: 'References (APA 7)', refnote: 'Check author names and capitalisation before submitting; the metadata comes automatically from external databases.', noev: 'Not enough evidence found', noresearch: 'No research yet', fact: 'Fact', inference: 'Inference', hypothesis: 'Hypothesis', unverified: 'Unverified', met: 'Met', partial: 'Partly met', not_met: 'Not met', cannot_tell: 'Cannot tell', support: 'Supports', conditional: 'Supports with conditions', disagree: 'Disagrees', insufficient: 'Not enough evidence', method: 'Appendix: search method', method_t: 'Queries, databases and result counts of every run, so that others can repeat the search. The analysis was assisted by AI and the author confirmed the conclusions.', kept: 'used', made: 'Created', key: 'Key points', speaker: 'Speaker notes', next_steps: 'Next steps', map: 'Source number index', numcheck: 'check figure against the source' },
 };
 const cites = (s) => [...String(s || '').matchAll(/\[S(\d+)\]/g)].map((m) => Number(m[1]));
 
@@ -47,20 +48,35 @@ export function reportMd(pid) {
   o.push('', `## ${t.decisions}`, '', ...[...p.decisions].reverse().map((d) => `- ${d.created_at.slice(0, 10)} · ${t.stage} ${d.n}: ${d.choice.replace(/\n+/g, ' ')}. **${t.reason}:** ${d.reason}${d.ai_stance ? ` **${t.stance}:** ${t[d.ai_stance]}` : ''}`));
   if (p.evaluation) o.push('', `## ${t.evaluation}`, '', ...p.evaluation.items.map((i) => `- **${t[i.field]}:** ${t[i.verdict]}. ${i.reason}${i.fix ? ` → ${i.fix}` : ''}`), '', p.evaluation.links);
   o.push('', `## ${t.refs}`, '', `*${t.refnote}*`, '', ...sortRefs(refs).flatMap((r) => [apaMd(r), '']), `### ${t.map}`, '', ...refs.map((r) => `- [S${r.num}] ${r.title} (${r.assessment?.grade || '–'})`));
+  const runs = all("SELECT id, n, level, mode, focus, finished_at, result FROM runs WHERE project_id=? AND result IS NOT NULL ORDER BY n, id", Number(pid));
+  if (runs.length) {
+    o.push('', `## ${t.method}`, '', t.method_t, '');
+    for (const r of runs) {
+      const c = JSON.parse(r.result).coverage;
+      o.push(`**${t.stage} ${r.n}** · ${(r.finished_at || '').slice(0, 10)} · ${r.level} · ${c.model}${r.focus ? ` · ${r.focus.replace(/\n+/g, ' ')}` : ''} · ${t.kept} ${c.used}/${c.found}`, '');
+      o.push(...all('SELECT provider, query, results FROM searches WHERE run_id=? AND error IS NULL ORDER BY id', r.id).map((q) => `- ${q.provider}: “${q.query}” (${q.results})`), '');
+    }
+  }
   return o.join('\n');
 }
-export function slidesMd(pid) {
-  const { p, t, stages, refs } = collect(pid), out = [`---\nmarp: true\npaginate: true\n---\n\n# ${p.name}\n\n${p.brief.question || p.brief.objective || ''}`];
+/** Slides as data: [{title, body, bullets, notes}]. The Marp and PowerPoint exports share it. */
+export function slides(pid) {
+  const { p, t, stages, refs } = collect(pid), out = [{ title: p.name, body: p.brief.question || p.brief.objective || '', cover: true }];
+  const plain = (x) => String(x || '').trim();
   for (const s of stages) {
     if (!s.conclusion) continue;
-    const pts = s.res && !s.res.insufficient ? s.res.topics.flatMap((x) => x.findings).filter((f) => f.kind === 'fact').slice(0, 4).map((f) => `- ${f.text.replace(/\s*\[S[\d, S]+\]/g, '')} ${[...new Set(f.evidence.map((e) => `[S${e.source}]`))].join('')}`) : [];
-    out.push(`## ${s.n}. ${s.meta.title[p.lang]}\n\n${s.conclusion}`);
-    if (pts.length) out.push(`## ${s.meta.title[p.lang]}: ${t.key}\n\n${pts.join('\n')}\n\n<!-- ${t.speaker}: ${s.res.recommendation.reason.replace(/-->/g, '')} -->`);
+    const pts = s.res && !s.res.insufficient ? s.res.topics.flatMap((x) => x.findings).filter((f) => f.kind === 'fact').slice(0, 4).map((f) => `${f.text.replace(/\s*\[S[\d, S]+\]/g, '')} ${[...new Set(f.evidence.map((e) => `[S${e.source}]`))].join('')}`) : [];
+    out.push({ title: `${s.n}. ${s.meta.title[p.lang]}`, body: plain(s.conclusion) });
+    if (pts.length) out.push({ title: `${s.meta.title[p.lang]}: ${t.key}`, bullets: pts, notes: plain(s.res.recommendation.reason) });
   }
-  if (p.evaluation) out.push(`## ${t.evaluation}\n\n${p.evaluation.items.map((i) => `- ${t[i.field]}: ${t[i.verdict]}`).join('\n')}`, `## ${t.next_steps}\n\n${p.evaluation.next_steps.slice(0, 5).map((x) => `- ${x}`).join('\n')}`);
-  const list = sortRefs(refs).map((r) => `- [S${r.num}] ${apaMd(r)}`);
-  for (let i = 0; i < list.length; i += 6) out.push(`## ${t.refs}\n\n${list.slice(i, i + 6).join('\n')}`);
-  return out.join('\n\n---\n\n');
+  if (p.evaluation) out.push({ title: t.evaluation, bullets: p.evaluation.items.map((i) => `${t[i.field]}: ${t[i.verdict]}`) }, { title: t.next_steps, bullets: p.evaluation.next_steps.slice(0, 5).map(plain) });
+  const list = sortRefs(refs).map((r) => `[S${r.num}] ${apaText(r)}`);
+  for (let i = 0; i < list.length; i += 5) out.push({ title: t.refs, bullets: list.slice(i, i + 5), small: true });
+  return out;
+}
+export function slidesMd(pid) {
+  const safe = (x) => String(x).replace(/-->/g, '');
+  return slides(pid).map((s) => (s.cover ? `---\nmarp: true\npaginate: true\n---\n\n# ${s.title}\n\n${s.body}` : `## ${s.title}\n\n${s.body || ''}${(s.bullets || []).map((b) => `- ${b}`).join('\n')}${s.notes ? `\n\n<!-- ${safe(s.notes)} -->` : ''}`)).join('\n\n---\n\n');
 }
 export function refsHtml(pid) {
   const { refs } = collect(pid);

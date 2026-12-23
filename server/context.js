@@ -16,8 +16,10 @@ export function loadStage(pid, n) {
   const s = get('SELECT * FROM stages WHERE project_id=? AND n=?', Number(pid), Number(n)) || fail('not_found', 'stage not found');
   return { ...s, scope: J(s.scope), settings: J(s.settings), topics: J(s.topics), plan: s.plan ? J(s.plan) : null, review: J(s.review) };
 }
+/** The result in use: the one the user picked, otherwise the newest. */
 export const latestRun = (pid, n) => {
-  const r = get("SELECT * FROM runs WHERE project_id=? AND n=? AND result IS NOT NULL ORDER BY id DESC LIMIT 1", Number(pid), Number(n));
+  const r = get(`SELECT r.* FROM runs r JOIN stages s ON s.project_id=r.project_id AND s.n=r.n WHERE r.project_id=? AND r.n=? AND r.result IS NOT NULL
+    ORDER BY (r.id = s.active_run) DESC, r.id DESC LIMIT 1`, Number(pid), Number(n));
   return r && { ...r, result: J(r.result) };
 };
 export const clip = (s, n) => (s && s.length > n ? `${s.slice(0, n)}…` : s || '');

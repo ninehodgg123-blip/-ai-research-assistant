@@ -1,12 +1,13 @@
 {
   "name": "research-product-assistant",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "AI Research & Product Development Assistant (MVP)",
   "type": "module",
   "private": true,
   "engines": { "node": ">=22.13" },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "update": "node scripts/update.js",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
     "check:live": "node --disable-warning=ExperimentalWarning test/live-check.js"
   }
